@@ -166,10 +166,25 @@ n_vless=$(grep -c -E "^#vlg " "$CFG" 2>/dev/null); n_vless=${n_vless:-0}
 n_trojan=$(grep -c -E "^#trg " "$CFG" 2>/dev/null); n_trojan=${n_trojan:-0}
 n_ssh=$(grep -c -E "^### " /etc/xray/ssh 2>/dev/null); n_ssh=${n_ssh:-0}
 
+# Auto-betul: servis utama yang mati (tapi dipasang/enabled) dihidupkan semula sebelum paparan.
+# Yang tak berjaya ditunjuk di bawah status. Cuma servis yang mati disentuh, yang hidup tak diganggu.
+KN_FIXED=""; KN_FAILED=""
+kn_fix() {
+    local s
+    for s in "$@"; do
+        systemctl is-enabled --quiet "$s" 2>/dev/null || [ "$s" = nginx ] || continue
+        systemctl is-active --quiet "$s" 2>/dev/null && continue
+        timeout 25 systemctl restart "$s" >/dev/null 2>&1
+        sleep 1
+        if systemctl is-active --quiet "$s" 2>/dev/null; then KN_FIXED="$KN_FIXED $s"; else KN_FAILED="$KN_FAILED $s"; fi
+    done
+    KN_FIXED="${KN_FIXED# }"; KN_FAILED="${KN_FAILED# }"
+}
+kn_fix nginx xray dropbear ws-stunnel tbot
+
 # status servis
 st_ws=$(kn_onoff "$(svc_state ws-stunnel)")
 st_nginx=$(kn_onoff "$(svc_state nginx)")
-if [ "$(svc_state nginx)" != "active" ]; then systemctl start nginx >/dev/null 2>&1; fi
 st_xray=$(kn_onoff "$(svc_state xray)")
 st_db=$(kn_onoff "$(svc_state dropbear)")
 if [ -x /usr/local/bin/tbot.py ]; then st_bot=$(kn_onoff "$(svc_state tbot)"); else st_bot="\033[0;90m-\033[0m"; fi
@@ -247,6 +262,8 @@ kn_row "Uptime" "$SERONLINE"
 kn_mid
 printf '%b│%b %bXRAY%b %b   %bNGINX%b %b   %bSSH-WS%b %b\n' "$COLOR1" "$NC" "$WH" "$NC" "$st_xray" "$WH" "$NC" "$st_nginx" "$WH" "$NC" "$st_ws"
 printf '%b│%b %bDROPBEAR%b %b   %bBOT TG%b %b\n' "$COLOR1" "$NC" "$WH" "$NC" "$st_db" "$WH" "$NC" "$st_bot"
+[ -n "$KN_FIXED" ] && printf '%b│%b %bDibetulkan (dihidupkan semula): %s%b\n' "$COLOR1" "$NC" '\033[1;32m' "$KN_FIXED" "$NC"
+[ -n "$KN_FAILED" ] && printf '%b│%b %bGAGAL hidup: %s%b\n' "$COLOR1" "$NC" '\033[1;31m' "$KN_FAILED" "$NC" && printf '%b│%b Semak: systemctl status NAMA-SERVIS\n' "$COLOR1" "$NC"
 kn_mid
 kn_row "Akaun" "SSH $n_ssh | VMESS $n_vmess"
 kn_cont "VLESS $n_vless | TROJAN $n_trojan"
@@ -268,17 +285,17 @@ kn_mid
 kn_title_r "$KN_BRAND"
 kn_bot
 echo ""
-# TOOLS: pasang sendiri kalau belum ada (selamat, tak timpa dengan fail kosong)
+# TOOLS: pasang dan kemas kini sendiri (selamat: ganti hanya kalau muat turun sah, kalau gagal guna salinan sedia ada)
 kn_tools() {
-    if [ ! -x /usr/bin/m-tools ]; then
-        echo -e " ${COLOR1}Memasang TOOLS...${NC}"
-        rm -f /tmp/m-tools.new
-        if wget -q -T 15 -t 2 -O /tmp/m-tools.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/menu/m-tools.sh" 2>/dev/null \
-           && [ "$(head -c2 /tmp/m-tools.new 2>/dev/null)" = "#!" ]; then
+    rm -f /tmp/m-tools.new
+    if wget -q -T 8 -t 1 -O /tmp/m-tools.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/menu/m-tools.sh" 2>/dev/null \
+       && [ "$(head -c2 /tmp/m-tools.new 2>/dev/null)" = "#!" ] && bash -n /tmp/m-tools.new 2>/dev/null; then
+        if ! cmp -s /tmp/m-tools.new /usr/bin/m-tools 2>/dev/null; then
+            echo -e " ${COLOR1}Mengemas kini TOOLS...${NC}"
             mv /tmp/m-tools.new /usr/bin/m-tools && chmod +x /usr/bin/m-tools
         fi
-        rm -f /tmp/m-tools.new
     fi
+    rm -f /tmp/m-tools.new
     if [ -x /usr/bin/m-tools ]; then
         m-tools
     else
