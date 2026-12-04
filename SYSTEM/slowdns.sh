@@ -33,6 +33,8 @@ service cron restart
 
 #tambahan port openssh
 cd
+# port 22 mesti kekal: tulis jelas sebelum tambah port lain (kalau tidak, 22 berhenti dengar)
+grep -qE '^[[:space:]]*Port 22[[:space:]]*$' /etc/ssh/sshd_config || sed -i '1i Port 22' /etc/ssh/sshd_config
 echo "Port 2222" >> /etc/ssh/sshd_config
 echo "Port 2269" >> /etc/ssh/sshd_config
 sed -i 's/#AllowTcpForwarding yes/AllowTcpForwarding yes/g' /etc/ssh/sshd_config

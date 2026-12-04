@@ -174,6 +174,11 @@ systemctl start badvpn3
 # setting port ssh
 cd
 sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' /etc/ssh/sshd_config
+sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+# OpenSSH mesti dengar di port 22. Tulis jelas: kalau cuma ada "#Port 22" dan skrip lain tambah "Port xxxx", port 22 tak dengar lagi.
+grep -qE '^[[:space:]]*Port 22[[:space:]]*$' /etc/ssh/sshd_config || sed -i '1i Port 22' /etc/ssh/sshd_config
+systemctl disable --now ssh.socket >/dev/null 2>&1
+systemctl enable ssh >/dev/null 2>&1
 
 /etc/init.d/ssh restart
 
