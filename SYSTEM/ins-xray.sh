@@ -510,6 +510,19 @@ sed -i '$ i}' /etc/nginx/conf.d/xray.conf
 
 sed -i '$ ilocation /' /etc/nginx/conf.d/xray.conf
 sed -i '$ i{' /etc/nginx/conf.d/xray.conf
+# kancil-root: path / juga boleh guna VLESS (hanya host subdomain + permintaan WebSocket). SSH WS di / tak diusik.
+head -n -1 /etc/nginx/conf.d/xray.conf > /tmp/xray.conf.kr
+domre=${domain//./\\.}
+cat >> /tmp/xray.conf.kr <<EOF
+# kancil-root
+set \$kv 0;
+if (\$host ~* "^.+\.(${domre})\$") { set \$kv 1; }
+if (\$http_sec_websocket_key = "") { set \$kv 0; }
+if (\$kv = 1) { rewrite ^/\$ /vless last; }
+        }
+EOF
+cat /tmp/xray.conf.kr > /etc/nginx/conf.d/xray.conf
+rm -f /tmp/xray.conf.kr
 sed -i '$ iproxy_redirect off;' /etc/nginx/conf.d/xray.conf
 sed -i '$ iproxy_pass http://127.0.0.1:700;' /etc/nginx/conf.d/xray.conf
 sed -i '$ iproxy_http_version 1.1;' /etc/nginx/conf.d/xray.conf
