@@ -3229,7 +3229,7 @@ fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 tak ada"; exit 1; }
 cat > "$D/server.py" <<'PYEOF'
 #!/usr/bin/env python3
-# Panel lagu Kancil v2: /lagu.json (awam, dibaca app), /nota (awam, nota ikut cap jari UUID), /dev (app lapor peranti, jawab sekat atau tidak) dan /admin (log masuk, urus lagu, nota dan peranti).
+# Panel lagu Kancil v2: /lagu.json (awam, dibaca app), /nota (awam, nota ikut cap jari UUID, boleh ada gambar/video), /dev (app lapor peranti, jawab sekat atau tidak) dan /admin (log masuk, urus lagu, nota dan peranti).
 import os, re, json, time, datetime, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
@@ -3237,7 +3237,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 11
+VER = 14
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
@@ -3254,7 +3254,11 @@ MAX_SONGS = 40
 MAX_NOTES = 500
 MAX_DEV = 3000
 MAX_NOTE_LEN = 300
+MAX_SCAN = 200 * 1024
 AUDIO = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac")
+IMAGE = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+VIDEO = (".mp4", ".webm", ".3gp", ".mov")
+MEDIA = IMAGE + VIDEO
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 os.makedirs(FILES, exist_ok=True)
 lock = threading.Lock()
@@ -3294,6 +3298,10 @@ T = {
         "m_nsaved": "Nota untuk semua disimpan.", "m_nremoved": "Nota dibuang.", "m_ncleared": "Semua nota pelanggan dibuang.",
         "m_nadded": "pelanggan dapat nota. App tunjuk bila dibuka.", "m_nbad": "Letak sekurang-kurangnya satu UUID, dan tulis nota atau pilih tarikh tamat.",
         "m_nfull": "Terlalu banyak nota (maksimum 500).",
+        "n_scan": "Cari UUID dari VPS lain", "n_scan_ph": "Tampal baris akaun dari mana-mana VPS (baris #vl/#vm/#tr + baris id/password selepasnya)",
+        "n_scan_btn": "Jana", "n_scan_res": "Dijumpai, tekan untuk guna", "n_scan_none": "Tiada akaun dijumpai dalam teks itu.",
+        "n_media": "Gambar / video (pilihan, 30MB)", "n_rmimg": "Buang gambar/video sedia ada", "n_rmimg_btn": "Buang gambar", "n_watch": "Tonton video",
+        "m_nbadfile": "Fail mesti gambar atau video (jpg, png, webp, gif, mp4, webm, 3gp, mov).",
         "n_exp": "Tarikh tamat akaun (pilihan, app tunjuk baki hari)", "n_exp_is": "Tamat",
         "n_auto": "Akaun dikesan automatik dari VPS ni (tarikh tamat terus dibaca dari xray):",
         "nav_dev": "Peranti", "dtitle": "Peranti Kancil",
@@ -3312,6 +3320,9 @@ T = {
         "d_save": "Simpan", "d_allow": "Benarkan", "d_reset": "Ikut polisi", "d_allowed": "DIBENARKAN", "d_by_pol": "polisi root",
         "d_root_off": "root tak diperiksa", "m_dcfg": "Tetapan root disimpan.", "m_dreset": "Peranti ikut polisi semula.",
         "m_dallowed": "Peranti dibenarkan.",
+        "d_f_tool": "Magisk/KernelSU/USB debug", "d_k_mg": "MAGISK", "d_k_ks": "KERNELSU", "d_k_ap": "APATCH", "d_k_su": "SU",
+        "d_k_usb": "USB DEBUG ON", "d_k_dev": "MOD PEMBANGUN ON", "d_k_wd": "DEBUG WAYARLES ON",
+        "d_telco": "Telco", "d_ip": "IP", "d_bat": "Bateri", "d_loc": "Lokasi", "d_loc_on": "ON", "d_loc_off": "OFF",
     },
     "en": {
         "title": "Kancil Song",
@@ -3342,6 +3353,10 @@ T = {
         "m_nsaved": "Note for everyone saved.", "m_nremoved": "Note removed.", "m_ncleared": "All customer notes removed.",
         "m_nadded": "customers got the note. The app shows it when opened.", "m_nbad": "Enter at least one UUID, and write a note or pick an expiry date.",
         "m_nfull": "Too many notes (500 maximum).",
+        "n_scan": "Find UUID from another VPS", "n_scan_ph": "Paste account lines from any VPS (#vl/#vm/#tr line + the id/password line after it)",
+        "n_scan_btn": "Generate", "n_scan_res": "Found, tap to use", "n_scan_none": "No accounts found in that text.",
+        "n_media": "Image / video (optional, 30MB)", "n_rmimg": "Remove existing image/video", "n_rmimg_btn": "Remove image", "n_watch": "Watch video",
+        "m_nbadfile": "File must be an image or video (jpg, png, webp, gif, mp4, webm, 3gp, mov).",
         "n_exp": "Account expiry date (optional, the app shows days left)", "n_exp_is": "Expires",
         "n_auto": "Accounts detected automatically on this VPS (expiry read straight from xray):",
         "nav_dev": "Devices", "dtitle": "Kancil Devices",
@@ -3360,6 +3375,9 @@ T = {
         "d_save": "Save", "d_allow": "Allow", "d_reset": "Follow policy", "d_allowed": "ALLOWED", "d_by_pol": "root policy",
         "d_root_off": "root not checked", "m_dcfg": "Root settings saved.", "m_dreset": "Device follows the policy again.",
         "m_dallowed": "Device allowed.",
+        "d_f_tool": "Magisk/KernelSU/USB debug", "d_k_mg": "MAGISK", "d_k_ks": "KERNELSU", "d_k_ap": "APATCH", "d_k_su": "SU",
+        "d_k_usb": "USB DEBUG ON", "d_k_dev": "DEV OPTIONS ON", "d_k_wd": "WIRELESS DEBUG ON",
+        "d_telco": "Carrier", "d_ip": "IP", "d_bat": "Battery", "d_loc": "Location", "d_loc_on": "ON", "d_loc_off": "OFF",
     },
 }
 
@@ -3456,8 +3474,26 @@ def xray_exp():
     return {h: v[0] for h, v in xray_info().items()}
 
 
+def parse_account_lines(text):
+    """Baca baris '#vl nama 2026-12-31' + baris id/password selepasnya, dari mana-mana teks (fail xray
+    atau tampalan pemilik dari VPS lain). Pulangkan senarai (nama, tarikh_atau_kosong, uuid)."""
+    out = []
+    pend = None
+    for line in (text or "").splitlines():
+        if pend:
+            mm = XR_ID.search(line)
+            if mm:
+                out.append((pend[0][:40], pend[1] if okdate(pend[1]) else "", mm.group(1)))
+            pend = None
+            continue
+        mk = XR_MARK.match(line.strip())
+        if mk:
+            pend = (mk.group(1), mk.group(2))
+    return out[:200]
+
+
 def xray_info():
-    """cap jari UUID -> (tarikh tamat, nama akaun)."""
+    """cap jari UUID -> (tarikh tamat, nama akaun), dibaca terus dari config xray VPS ni."""
     try:
         m = os.stat(XRAY_CFG).st_mtime
     except OSError:
@@ -3466,20 +3502,12 @@ def xray_info():
         return _xc["d"]
     d = {}
     try:
-        with open(XRAY_CFG, errors="replace") as f:
-            pend = None
-            for line in f:
-                if pend:
-                    mm = XR_ID.search(line)
-                    if mm and okdate(pend[1]):
-                        d[uhash(mm.group(1))] = (pend[1], pend[0][:40])
-                    pend = None
-                    continue
-                mk = XR_MARK.match(line.strip())
-                if mk:
-                    pend = (mk.group(1), mk.group(2))
+        text = open(XRAY_CFG, errors="replace").read()
     except OSError:
         return {}
+    for name, date, uuid in parse_account_lines(text):
+        if date:
+            d[uhash(uuid)] = (date, name)
     _xc["m"], _xc["d"] = m, d
     return d
 
@@ -3534,7 +3562,10 @@ def dload():
             if ID32.match(str(k)) and isinstance(e, dict):
                 try:
                     out[k] = {"m": clean(e.get("m", "")), "b": clean(e.get("b", "")), "s": int(e.get("s") or 0), "r": clean(e.get("r", ""), 12),
-                              "x": min(3, max(0, int(e.get("x") or 0))), "v": clean(e.get("v", ""), 16),
+                              "x": min(3, max(0, int(e.get("x") or 0))), "k": int(e.get("k") or 0) & 255, "v": clean(e.get("v", ""), 16),
+                              "t": clean(e.get("t", ""), 30), "ip": clean(e.get("ip", ""), 46),
+                              "cc": clean(e.get("cc", ""), 4), "bt": min(100, max(-1, int(e.get("bt") if e.get("bt") is not None else -1))),
+                              "lo": 1 if e.get("lo") else 0,
                               "f": [h for h in (e.get("f") or []) if ID32.match(str(h))][:40],
                               "fs": int(e.get("fs") or 0), "ls": int(e.get("ls") or 0),
                               "ov": int(e["ov"]) if e.get("ov") in (0, 1, 2) else (1 if e.get("blk") else 0)}
@@ -3566,7 +3597,7 @@ def dev_flusher():
             pass
 
 
-def dev_report(f):
+def dev_report(f, ip=""):
     """Terima laporan app. Jawapan JSON: b = 1 kalau peranti disekat; rd = 1 kalau app patut kesan root; need = 1 kalau app patut hantar laporan penuh."""
     i = one(f, "i")
     if not ID32.match(i):
@@ -3583,7 +3614,7 @@ def dev_report(f):
                 if not old:
                     return {"b": 0, "rd": cfg["rd"]}
                 devs.pop(min(old, key=lambda k: devs[k]["ls"]), None)
-            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "v": "", "f": [], "fs": now, "ls": now, "ov": 0}
+            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "k": 0, "v": "", "t": "", "ip": "", "cc": "", "bt": -1, "lo": 0, "f": [], "fs": now, "ls": now, "ov": 0}
         if full:
             e["m"], e["b"], e["r"], e["v"] = clean(one(f, "m")), clean(one(f, "b")), clean(one(f, "r"), 12), clean(one(f, "v"), 16)
             try:
@@ -3592,7 +3623,20 @@ def dev_report(f):
                 e["s"] = 0
             xv = one(f, "x")
             e["x"] = 3 if xv == "3" else (2 if xv == "2" else (1 if xv == "1" else 0))
+            try:
+                e["k"] = int(one(f, "k") or 0) & 255
+            except ValueError:
+                e["k"] = 0
+            e["t"] = clean(one(f, "t"), 30)
+            e["cc"] = clean(one(f, "cc"), 4)
+            try:
+                e["bt"] = min(100, max(-1, int(one(f, "bt") or -1)))
+            except ValueError:
+                e["bt"] = -1
+            e["lo"] = 1 if one(f, "lo") == "1" else 0
             e["f"] = [h for h in one(f, "f").lower().split(",") if ID32.match(h)][:40]
+        if ip:
+            e["ip"] = clean(ip, 46)
         e["ls"] = now
         dev_dirty[0] = True
         return {"b": 1 if blocked(e) else 0, "rd": cfg["rd"]}
@@ -3608,6 +3652,18 @@ def dev_names(e):
     return names[:4]
 
 
+MEDIA_URL_RX = re.compile(r"^https?://[^\s\"'<>]{1,300}$")
+
+
+def media_of(e):
+    """(url, jenis) yang sah daripada entri nota, atau ("", "") kalau tiada/tak sah."""
+    img = str(e.get("img", ""))
+    ik = str(e.get("ik", ""))
+    if ik in ("i", "v") and MEDIA_URL_RX.match(img):
+        return img, ik
+    return "", ""
+
+
 def nblank():
     return {"all": None, "list": []}
 
@@ -3621,24 +3677,27 @@ def nload():
         return nblank()
     a = d.get("all")
     alln = None
-    if isinstance(a, dict) and str(a.get("t", "")).strip():
-        alln = {"t": str(a["t"])[:MAX_NOTE_LEN], "ts": int(a.get("ts") or 0)}
+    if isinstance(a, dict):
+        img, ik = media_of(a)
+        if str(a.get("t", "")).strip() or img:
+            alln = {"t": str(a.get("t", ""))[:MAX_NOTE_LEN], "ts": int(a.get("ts") or 0), "img": img, "ik": ik}
     out = []
     for e in d.get("list") or []:
         if not isinstance(e, dict) or not UU_RX.match(str(e.get("u", ""))):
             continue
         x = str(e.get("x", "")) if okdate(str(e.get("x", ""))) else ""
         t = str(e.get("t", "")).strip()[:MAX_NOTE_LEN]
-        if t or x:
+        img, ik = media_of(e)
+        if t or x or img:
             u = str(e["u"]).strip().lower()
-            out.append({"u": u, "h": uhash(u), "n": str(e.get("n", ""))[:40], "t": t, "x": x, "ts": int(e.get("ts") or 0)})
+            out.append({"u": u, "h": uhash(u), "n": str(e.get("n", ""))[:40], "t": t, "x": x, "img": img, "ik": ik, "ts": int(e.get("ts") or 0)})
     return {"all": alln, "list": out[:MAX_NOTES]}
 
 
 def nsave(d):
     tmp = NOTE_FILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"all": d["all"], "list": [{k: e[k] for k in ("u", "n", "t", "x", "ts")} for e in d["list"]]}, f, ensure_ascii=False)
+        json.dump({"all": d["all"], "list": [{k: e[k] for k in ("u", "n", "t", "x", "img", "ik", "ts")} for e in d["list"]]}, f, ensure_ascii=False)
     os.chmod(tmp, 0o600)
     os.replace(tmp, NOTE_FILE)
 
@@ -3647,23 +3706,46 @@ def nota_for(hs):
     """Nota untuk semua + nota yang padan dengan cap jari [hs]. Tak pernah pulangkan UUID."""
     d = nload()
     want = {h for h in hs if re.fullmatch(r"[0-9a-f]{32}", h)}
-    mine = sorted(({"t": e["t"], "ts": e["ts"]} for e in d["list"] if e["h"] in want and e["t"]), key=lambda x: -x["ts"])
+    mine = sorted(({"t": e["t"], "img": e["img"], "ik": e["ik"], "ts": e["ts"]} for e in d["list"] if e["h"] in want and (e["t"] or e["img"])), key=lambda x: -x["ts"])
     auto = xray_exp()
     ex = {h: auto[h] for h in want if h in auto}
     for e in d["list"]:  # tarikh yang pemilik taip menggantikan yang dibaca automatik
         if e["h"] in want and e["x"]:
             ex[e["h"]] = e["x"]
     a = d["all"]
-    return {"all": a["t"] if a else "", "ats": a["ts"] if a else 0, "mine": mine[:5], "exp": sorted(set(ex.values()))[:10]}
+    return {"all": a["t"] if a else "", "aimg": a["img"] if a else "", "aik": a["ik"] if a else "",
+            "ats": a["ts"] if a else 0, "mine": mine[:5], "exp": sorted(set(ex.values()))[:10]}
 
 
-def nact(d, f, a):
+def save_media(f, mkurl):
+    """Upload (borang [f], medan "f"). Pulangkan (url, jenis) atau ("", "") kalau tiada/tak sah fail."""
+    up = f.get("f", [None])[0]
+    if not isinstance(up, tuple) or not up[1]:
+        return "", "", None
+    fn, data = up
+    ext = os.path.splitext(fn or "")[1].lower()
+    if ext not in MEDIA:
+        return "", "", "nbadfile"
+    name = secrets.token_hex(6) + ext
+    with open(os.path.join(FILES, name), "wb") as w:
+        w.write(data)
+    return mkurl(name), ("v" if ext in VIDEO else "i"), None
+
+
+def nact(d, f, a, mkurl):
     """Ubah nota [d] ikut tindakan [a]. Pulangkan (kod mesej, bilangan)."""
     now = int(time.time())
+    img, ik, err = save_media(f, mkurl)
+    if err:
+        return err, 0
+    rmimg = one(f, "rmimg") == "1"
     if a == "all":
         txt = one(f, "t").strip()[:MAX_NOTE_LEN]
-        d["all"] = {"t": txt, "ts": now} if txt else None
-        return ("nsaved" if txt else "nremoved"), 0
+        cur = d["all"] or {}
+        if not img and not rmimg:
+            img, ik = cur.get("img", ""), cur.get("ik", "")
+        d["all"] = {"t": txt, "ts": now, "img": img, "ik": ik} if (txt or img) else None
+        return ("nsaved" if (txt or img) else "nremoved"), 0
     if a == "add":
         txt = one(f, "t").strip()[:MAX_NOTE_LEN]
         xd = one(f, "x").strip()
@@ -3686,16 +3768,26 @@ def nact(d, f, a):
                     e["x"] = xd
                 if name:
                     e["n"] = name
+                if img:
+                    e["img"], e["ik"] = img, ik
+                elif rmimg:
+                    e["img"], e["ik"] = "", ""
             else:
                 if len(d["list"]) >= MAX_NOTES:
                     return ("nfull", n) if n == 0 else ("nadded", n)
-                e = {"u": u, "h": h, "n": name, "t": txt, "x": xd, "ts": now}
+                e = {"u": u, "h": h, "n": name, "t": txt, "x": xd, "img": img, "ik": ik, "ts": now}
                 d["list"].append(e)
                 idx[h] = e
             n += 1
-        if (not txt and not xd) or n == 0:
+        if (not txt and not xd and not img) or n == 0:
             return "nbad", 0
         return "nadded", n
+    if a.startswith("delimg:"):
+        h = a[7:]
+        for e in d["list"]:
+            if e["h"] == h:
+                e["img"], e["ik"] = "", ""
+        return "nremoved", 0
     if a.startswith("del:"):
         h = a[4:]
         d["list"] = [e for e in d["list"] if e["h"] != h]
@@ -4071,6 +4163,8 @@ def dev_html(lang, filt="all", m=""):
         items = [e for e in items if e["x"] in (1, 2)]
     elif filt == "blk":
         items = [e for e in items if blocked(e)]
+    elif filt == "tool":
+        items = [e for e in items if e["k"]]
     items.sort(key=lambda e: -e["ls"])
     h = [navbar(lang, "dev")]
     if m:
@@ -4086,7 +4180,7 @@ def dev_html(lang, filt="all", m=""):
                  sel("allow"), esc(t["d_pol_allow"]), sel("root"), esc(t["d_pol_root"]), sel("maybe"), esc(t["d_pol_maybe"]),
                  esc(t["d_pol_note"]), esc(t["d_save"])))
     h.append('<p>%s</p>' % "".join('<a class="fl%s" href="/admin/dev?f=%s">%s</a>' % (" on" if filt == k else "", k, esc(t[lbl]))
-                                    for k, lbl in (("all", "d_f_all"), ("root", "d_f_root"), ("blk", "d_f_blk"))))
+                                    for k, lbl in (("all", "d_f_all"), ("root", "d_f_root"), ("blk", "d_f_blk"), ("tool", "d_f_tool"))))
     if not items:
         h.append('<div class="card s">%s</div>' % esc(t["d_empty"]))
     for e in items[:300]:
@@ -4106,10 +4200,27 @@ def dev_html(lang, filt="all", m=""):
             badges += '<span class="bd rt">%s</span>' % esc(t["d_root_maybe"])
         else:
             badges += '<span class="bd">%s</span>' % esc(t["d_root_no"])
+        for bit, key in ((1, "d_k_mg"), (2, "d_k_ks"), (4, "d_k_ap"), (64, "d_k_su")):
+            if e["k"] & bit:
+                badges += '<span class="bd rt">%s</span>' % esc(t[key])
+        for bit, key in ((8, "d_k_usb"), (32, "d_k_wd"), (16, "d_k_dev")):
+            if e["k"] & bit:
+                badges += '<span class="bd">%s</span>' % esc(t[key])
         if now - e["fs"] < 86400:
             badges += '<span class="bd nw">%s</span>' % esc(t["d_new"])
         names = dev_names(e)
         acc = ('<br><small>%s: %s</small>' % (esc(t["d_acc"]), esc(", ".join(names)))) if names else ""
+        extra2 = []
+        if e["t"]:
+            extra2.append("%s: %s" % (esc(t["d_telco"]), esc(e["t"])))
+        if e["ip"]:
+            extra2.append("%s: %s" % (esc(t["d_ip"]), esc(e["ip"])))
+        if e["bt"] >= 0:
+            extra2.append("%s: %d%%" % (esc(t["d_bat"]), e["bt"]))
+        extra2.append("%s: %s" % (esc(t["d_loc"]), esc(t["d_loc_on"] if e["lo"] else t["d_loc_off"])))
+        if e["cc"]:
+            extra2.append(esc(e["cc"].upper()))
+        acc += ("<br><small>%s</small>" % " &middot; ".join(extra2)) if extra2 else ""
         btn = ('<button class="g" name="a" value="allow:%s">%s</button>' % (e["id"], esc(t["d_allow"]))) if isb else (
             '<button class="x" name="a" value="block:%s" onclick="return confirm(\'%s\')">%s</button>' % (
                 e["id"], esc(t["d_sure_block"]).replace("'", ""), esc(t["d_block"])))
@@ -4124,25 +4235,55 @@ def dev_html(lang, filt="all", m=""):
     return page(lang, "".join(h), True, "/admin/dev", "dtitle", "dsub")
 
 
-def nota_html(lang, d, m=""):
+def media_html(t, img, ik):
+    if not img:
+        return ""
+    if ik == "v":
+        return '<div><a class="nv" style="margin:4px 0 0" href="%s">&#9654; %s</a></div>' % (esc(img), esc(t["n_watch"]))
+    return '<div><img loading="lazy" src="%s" alt="" style="width:120px;height:90px;margin-top:4px"></div>' % esc(img)
+
+
+def nota_html(lang, d, m="", pairs=None, prefill_u=""):
     t = T[lang]
     h = [navbar(lang, "notes")]
     if m:
         h.append('<div class="m">%s</div>' % esc(m))
     a = d["all"]
     h.append("<h2>%s</h2>" % esc(t["n_all"]))
-    h.append('<form class="card" method="post" action="/nota"><input type="hidden" name="a" value="all">'
-             '<textarea name="t" maxlength="%d" placeholder="%s">%s</textarea><button type="submit">%s</button></form>' % (
-                 MAX_NOTE_LEN, esc(t["n_all_ph"]), esc(a["t"]) if a else "", esc(t["n_save"])))
+    h.append('<form class="card" method="post" action="/nota" enctype="multipart/form-data"><input type="hidden" name="a" value="all">'
+             '<textarea name="t" maxlength="%d" placeholder="%s">%s</textarea>' % (
+                 MAX_NOTE_LEN, esc(t["n_all_ph"]), esc(a["t"]) if a else ""))
+    h.append(media_html(t, a["img"], a["ik"]) if a else "")
+    h.append('<label>%s</label><input type="file" name="f" accept="image/*,video/*">' % esc(t["n_media"]))
+    if a and a["img"]:
+        h.append('<label class="c"><input type="checkbox" name="rmimg" value="1">%s</label>' % esc(t["n_rmimg"]))
+    h.append('<button type="submit">%s</button></form>' % esc(t["n_save"]))
     h.append("<h2>%s</h2>" % esc(t["n_one"]))
-    h.append('<form class="card" method="post" action="/nota"><input type="hidden" name="a" value="add">'
-             '<label>%s</label><textarea name="u" placeholder="%s" required></textarea>'
+    h.append('<form class="card" method="post" action="/nota" enctype="multipart/form-data"><input type="hidden" name="a" value="add">'
+             '<label>%s</label><textarea name="u" placeholder="%s" required>%s</textarea>'
              '<label>%s</label><textarea name="t" maxlength="%d" placeholder="%s"></textarea>'
              '<label>%s</label><input type="date" name="x" style="width:100%%;box-sizing:border-box;padding:12px;border-radius:10px;'
              'border:1px solid #4a3418;background:#120d06;color:#ffd9a0;font-size:16px">'
+             '<label>%s</label><input type="file" name="f" accept="image/*,video/*">'
+             '<label class="c"><input type="checkbox" name="rmimg" value="1">%s</label>'
              '<button type="submit">%s</button></form>' % (
-                 esc(t["n_uuid"]), esc(t["n_uuid_ph"]), esc(t["n_text"]), MAX_NOTE_LEN, esc(t["n_text_ph"]), esc(t["n_exp"]), esc(t["n_send"])))
+                 esc(t["n_uuid"]), esc(t["n_uuid_ph"]), esc(prefill_u), esc(t["n_text"]), MAX_NOTE_LEN, esc(t["n_text_ph"]),
+                 esc(t["n_exp"]), esc(t["n_media"]), esc(t["n_rmimg"]), esc(t["n_send"])))
     h.append('<p class="s">%s <b>%d</b></p>' % (esc(t["n_auto"]), len(xray_exp())))
+    h.append("<h2>%s</h2>" % esc(t["n_scan"]))
+    h.append('<form class="card" method="post" action="/nota"><input type="hidden" name="a" value="scan">'
+             '<textarea name="raw" placeholder="%s"></textarea><button type="submit">%s</button></form>' % (
+                 esc(t["n_scan_ph"]), esc(t["n_scan_btn"])))
+    if pairs is not None:
+        if not pairs:
+            h.append('<div class="card s">%s</div>' % esc(t["n_scan_none"]))
+        else:
+            h.append('<div class="card"><b>%s</b><br>' % esc(t["n_scan_res"]))
+            for name, date, uuid in pairs:
+                label = ((esc(name) + " &middot; ") if name else "") + esc(uuid[:8]) + "&hellip;" + esc(uuid[-4:]) + (
+                    " (%s)" % esc(date) if date else "")
+                h.append('<div><a href="/admin/nota?u=%s&n=%s">%s</a></div>' % (esc(uuid), esc(name), label))
+            h.append("</div>")
     h.append("<h2>%s (%d)</h2>" % (esc(t["n_list"]), len(d["list"])))
     h.append('<form class="card" method="post" action="/nota">')
     if not d["list"]:
@@ -4150,9 +4291,10 @@ def nota_html(lang, d, m=""):
     for e in sorted(d["list"], key=lambda x: -x["ts"]):
         who = (esc(e["n"]) + " &middot; " if e["n"] else "") + esc(e["u"][:8]) + "&hellip;" + esc(e["u"][-4:])
         extra = ('<br><small>%s: %s</small>' % (esc(t["n_exp_is"]), esc(e["x"]))) if e["x"] else ""
-        h.append('<div class="r"><div class="t"><b>%s</b><span class="nt">%s</span>%s</div><div class="b">'
+        imgbtn = ('<button class="g" name="a" value="delimg:%s">%s</button>' % (esc(e["h"]), esc(t["n_rmimg_btn"]))) if e["img"] else ""
+        h.append('<div class="r"><div class="t"><b>%s</b><span class="nt">%s</span>%s%s</div><div class="b">%s'
                  '<button class="x" name="a" value="del:%s">%s</button></div></div>' % (
-                     who, esc(e["t"]), extra, esc(e["h"]), esc(t["n_rm"])))
+                     who, esc(e["t"]), extra, media_html(t, e["img"], e["ik"]), imgbtn, esc(e["h"]), esc(t["n_rm"])))
     if d["list"]:
         h.append('<button class="x" style="margin-top:10px" type="submit" name="a" value="clear" onclick="return confirm(\'%s\')">%s</button>' % (
             esc(t["n_sure"]).replace("'", ""), esc(t["n_clear"])))
@@ -4242,7 +4384,7 @@ class H(BaseHTTPRequestHandler):
             if qs.get("m"):
                 m = msg_text(lang, qs["m"][0], "0")
             filt = (qs.get("f") or ["all"])[0]
-            return self._send(200, dev_html(lang, filt if filt in ("all", "root", "blk") else "all", m), cookies=cks)
+            return self._send(200, dev_html(lang, filt if filt in ("all", "root", "blk", "tool") else "all", m), cookies=cks)
         if path == "/admin/nota":
             lang = self._lang()
             cks = []
@@ -4255,9 +4397,12 @@ class H(BaseHTTPRequestHandler):
             if qs.get("m"):
                 n = (qs.get("n") or ["0"])[0]
                 m = msg_text(lang, qs["m"][0], n if n.isdigit() else "0")
+            u = (qs.get("u") or [""])[0].strip()[:80]
+            nm = (qs.get("n") or [""])[0].strip()[:40] if u else ""
+            prefill = ("%s %s" % (u, nm)).strip() if UU_RX.match(u) else ""
             with lock:
                 d = nload()
-            return self._send(200, nota_html(lang, d, m), cookies=cks)
+            return self._send(200, nota_html(lang, d, m, prefill_u=prefill), cookies=cks)
         if path in ("/", "/admin"):
             lang = self._lang()
             cks = []
@@ -4351,7 +4496,7 @@ class H(BaseHTTPRequestHandler):
             body = self._body(8192)
             if body is None:
                 return self._send(400, "{}", "application/json")
-            r = dev_report(parse_form(self.headers.get("Content-Type", ""), body))
+            r = dev_report(parse_form(self.headers.get("Content-Type", ""), body), self.client_address[0])
             if r is None:
                 return self._send(400, "{}", "application/json")
             return self._send(200, json.dumps(r), "application/json")
@@ -4387,13 +4532,25 @@ class H(BaseHTTPRequestHandler):
             if not self._authed():
                 return self._redirect("/admin")
             ct = self.headers.get("Content-Type", "")
-            body = self._body(MAX_FORM)
+            body = self._body(MAX_UPLOAD if ct.startswith("multipart/") else MAX_SCAN)
             if body is None:
                 return self._redirect("/admin/nota?m=nbad")
             f = parse_form(ct, body)
+            a = one(f, "a")
+            if a == "scan":
+                lang = self._lang()
+                pairs = parse_account_lines(one(f, "raw"))
+                with lock:
+                    d = nload()
+                return self._send(200, nota_html(lang, d, "", pairs=pairs))
+
+            def mkurl(name):
+                host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT)
+                return "%s://%s/f/%s" % ("https" if USE_TLS else "http", host, name)
+
             with lock:
                 d = nload()
-                code, n = nact(d, f, one(f, "a"))
+                code, n = nact(d, f, a, mkurl)
                 nsave(d)
             return self._redirect("/admin/nota?m=%s&n=%d" % (code, n))
         if path != "/do":
@@ -4579,7 +4736,7 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod 700 "$D/server.py"
-echo 11 > "$D/ver"
+echo 14 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -4789,7 +4946,7 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "11" ]; then
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "14" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
