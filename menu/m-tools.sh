@@ -3229,24 +3229,31 @@ fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 tak ada"; exit 1; }
 cat > "$D/server.py" <<'PYEOF'
 #!/usr/bin/env python3
-# Panel lagu Kancil v2: /lagu.json (awam, dibaca app) dan /admin (log masuk, urus senarai lagu).
-import os, re, json, time, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
+# Panel lagu Kancil v2: /lagu.json (awam, dibaca app), /nota (awam, nota ikut cap jari UUID), /dev (app lapor peranti, jawab sekat atau tidak) dan /admin (log masuk, urus lagu, nota dan peranti).
+import os, re, json, time, datetime, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 7
+VER = 11
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
 PASS_FILE = BASE + "/pass"
 SONG_FILE = BASE + "/lagu.json"
+NOTE_FILE = BASE + "/nota.json"
+DEV_FILE = BASE + "/dev.json"
+DEVCFG_FILE = BASE + "/devcfg.json"
+XRAY_CFG = os.environ.get("KL_XRAY", "/etc/xray/config.json")
 FILES = BASE + "/files"
 MAX_UPLOAD = 30 * 1024 * 1024
 MAX_FORM = 200 * 1024
 MAX_SONGS = 40
+MAX_NOTES = 500
+MAX_DEV = 3000
+MAX_NOTE_LEN = 300
 AUDIO = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 os.makedirs(FILES, exist_ok=True)
@@ -3277,6 +3284,34 @@ T = {
         "m_cleared": "Semua lagu dibuang.", "m_badfile": "Fail mesti lagu (mp3, m4a, aac, ogg, wav, flac).",
         "m_toobig": "Fail terlalu besar (maksimum 30MB).", "m_full": "Senarai penuh (maksimum 40 lagu).",
         "m_wrong": "Password salah.", "m_many": "Terlalu banyak cubaan salah. Tunggu 10 minit.",
+        "nav_notes": "Nota pelanggan", "nav_songs": "Lagu", "ntitle": "Nota Kancil",
+        "nsub": "Hantar nota atau tarikh tamat ke skrin utama app pelanggan: untuk semua orang, atau untuk UUID tertentu sahaja. App ambil bila dibuka.",
+        "n_all": "Nota untuk semua pelanggan", "n_all_ph": "Tulis nota. Kosongkan dan simpan untuk buang.", "n_save": "Simpan",
+        "n_one": "Nota untuk pelanggan tertentu", "n_uuid": "UUID, satu baris satu pelanggan (boleh letak nama selepas UUID)",
+        "n_uuid_ph": "aaaa-bbbb-cccc-dddd Ali", "n_text": "Nota", "n_text_ph": "Contoh: Akaun tamat 30 Dis, sila hubungi admin.",
+        "n_send": "Hantar nota", "n_list": "Nota pelanggan", "n_empty": "Belum ada nota untuk pelanggan tertentu.",
+        "n_clear": "Buang semua nota pelanggan", "n_sure": "Buang semua nota pelanggan?", "n_rm": "Buang",
+        "m_nsaved": "Nota untuk semua disimpan.", "m_nremoved": "Nota dibuang.", "m_ncleared": "Semua nota pelanggan dibuang.",
+        "m_nadded": "pelanggan dapat nota. App tunjuk bila dibuka.", "m_nbad": "Letak sekurang-kurangnya satu UUID, dan tulis nota atau pilih tarikh tamat.",
+        "m_nfull": "Terlalu banyak nota (maksimum 500).",
+        "n_exp": "Tarikh tamat akaun (pilihan, app tunjuk baki hari)", "n_exp_is": "Tamat",
+        "n_auto": "Akaun dikesan automatik dari VPS ni (tarikh tamat terus dibaca dari xray):",
+        "nav_dev": "Peranti", "dtitle": "Peranti Kancil",
+        "dsub": "Peranti yang pakai app. Block = app peranti itu crash sendiri. Peranti root: pemilik pilih polisinya sendiri di bawah, atau Block dan Benarkan satu-satu.",
+        "d_total": "Jumlah", "d_root": "Root", "d_blk": "Disekat", "d_f_all": "Semua", "d_f_root": "Root sahaja", "d_f_blk": "Disekat sahaja",
+        "d_empty": "Tiada peranti. Ia muncul bila pelanggan buka app versi baru.", "d_root_yes": "ROOT", "d_root_maybe": "MUNGKIN ROOT",
+        "d_root_no": "tak root", "d_blocked": "DISEKAT", "d_new": "BARU", "d_block": "Block", "d_unblock": "Unblock", "d_del": "Buang",
+        "d_acc": "Akaun", "d_first": "Mula", "d_last": "Terakhir", "d_app": "App", "d_sure_block": "Block peranti ini? App dia akan crash.",
+        "d_sure_del": "Buang peranti ini dari senarai?", "d_never": "tadi", "d_min": "min lalu", "d_hour": "jam lalu", "d_day": "hari lalu",
+        "m_dblocked": "Peranti disekat. App dia crash dalam beberapa saat (atau bila dibuka).", "m_dunblocked": "Peranti dibuka semula.",
+        "m_ddeleted": "Peranti dibuang dari senarai.",
+        "d_cfg": "Tetapan root", "d_rd": "Kesan root dalam app (kalau dimatikan, app tak periksa dan senarai tunjuk tak diperiksa)",
+        "d_pol": "Polisi peranti root", "d_pol_allow": "Benarkan semua (root cuma ditunjuk di senarai)",
+        "d_pol_root": "Block peranti ROOT", "d_pol_maybe": "Block peranti ROOT dan MUNGKIN ROOT",
+        "d_pol_note": "Peranti yang dibenarkan atau di-Block satu-satu tak kena polisi ini. Kesan root tak sempurna (Magisk yang disorok boleh lepas).",
+        "d_save": "Simpan", "d_allow": "Benarkan", "d_reset": "Ikut polisi", "d_allowed": "DIBENARKAN", "d_by_pol": "polisi root",
+        "d_root_off": "root tak diperiksa", "m_dcfg": "Tetapan root disimpan.", "m_dreset": "Peranti ikut polisi semula.",
+        "m_dallowed": "Peranti dibenarkan.",
     },
     "en": {
         "title": "Kancil Song",
@@ -3297,6 +3332,34 @@ T = {
         "m_cleared": "All songs removed.", "m_badfile": "File must be a song (mp3, m4a, aac, ogg, wav, flac).",
         "m_toobig": "File too large (30MB maximum).", "m_full": "Playlist is full (40 songs maximum).",
         "m_wrong": "Wrong password.", "m_many": "Too many wrong attempts. Wait 10 minutes.",
+        "nav_notes": "Customer notes", "nav_songs": "Songs", "ntitle": "Kancil Notes",
+        "nsub": "Send a note or an expiry date to the app home screen: to everyone, or only to a specific UUID. The app fetches it when opened.",
+        "n_all": "Note for all customers", "n_all_ph": "Write a note. Leave empty and save to remove it.", "n_save": "Save",
+        "n_one": "Note for specific customers", "n_uuid": "UUIDs, one per line (a name may follow the UUID)",
+        "n_uuid_ph": "aaaa-bbbb-cccc-dddd Ali", "n_text": "Note", "n_text_ph": "Example: Account expires 30 Dec, please contact admin.",
+        "n_send": "Send note", "n_list": "Customer notes", "n_empty": "No notes for specific customers yet.",
+        "n_clear": "Remove all customer notes", "n_sure": "Remove all customer notes?", "n_rm": "Remove",
+        "m_nsaved": "Note for everyone saved.", "m_nremoved": "Note removed.", "m_ncleared": "All customer notes removed.",
+        "m_nadded": "customers got the note. The app shows it when opened.", "m_nbad": "Enter at least one UUID, and write a note or pick an expiry date.",
+        "m_nfull": "Too many notes (500 maximum).",
+        "n_exp": "Account expiry date (optional, the app shows days left)", "n_exp_is": "Expires",
+        "n_auto": "Accounts detected automatically on this VPS (expiry read straight from xray):",
+        "nav_dev": "Devices", "dtitle": "Kancil Devices",
+        "dsub": "Devices using the app. Block = the app on that device crashes by itself. Rooted devices: the owner picks the policy below, or blocks and allows one by one.",
+        "d_total": "Total", "d_root": "Rooted", "d_blk": "Blocked", "d_f_all": "All", "d_f_root": "Rooted only", "d_f_blk": "Blocked only",
+        "d_empty": "No devices. They appear when customers open the new app version.", "d_root_yes": "ROOTED", "d_root_maybe": "MAYBE ROOTED",
+        "d_root_no": "not rooted", "d_blocked": "BLOCKED", "d_new": "NEW", "d_block": "Block", "d_unblock": "Unblock", "d_del": "Remove",
+        "d_acc": "Accounts", "d_first": "First seen", "d_last": "Last seen", "d_app": "App", "d_sure_block": "Block this device? Its app will crash.",
+        "d_sure_del": "Remove this device from the list?", "d_never": "just now", "d_min": "min ago", "d_hour": "h ago", "d_day": "d ago",
+        "m_dblocked": "Device blocked. Its app crashes within seconds (or when opened).", "m_dunblocked": "Device unblocked.",
+        "m_ddeleted": "Device removed from the list.",
+        "d_cfg": "Root settings", "d_rd": "Detect root in the app (if off, the app does not check and the list shows not checked)",
+        "d_pol": "Policy for rooted devices", "d_pol_allow": "Allow all (rooted devices are only shown in the list)",
+        "d_pol_root": "Block ROOTED devices", "d_pol_maybe": "Block ROOTED and MAYBE ROOTED devices",
+        "d_pol_note": "Devices you allowed or blocked one by one are not affected by this policy. Root detection is not perfect (hidden Magisk can slip through).",
+        "d_save": "Save", "d_allow": "Allow", "d_reset": "Follow policy", "d_allowed": "ALLOWED", "d_by_pol": "root policy",
+        "d_root_off": "root not checked", "m_dcfg": "Root settings saved.", "m_dreset": "Device follows the policy again.",
+        "m_dallowed": "Device allowed.",
     },
 }
 
@@ -3361,6 +3424,286 @@ def save(d):
                 os.remove(os.path.join(FILES, old))
             except OSError:
                 pass
+
+
+# ---------------------------------------------------------------- nota
+UU_RX = re.compile(r"^[A-Za-z0-9._:@-]{4,80}$")
+
+
+def uhash(u):
+    """Cap jari UUID (32 hex). App hantar cap jari, bukan UUID, supaya UUID tak terdedah."""
+    return hashlib.sha256(u.strip().lower().encode("utf-8")).hexdigest()[:32]
+
+
+_xc = {"m": None, "d": {}}
+XR_MARK = re.compile(r"^#(?:vl|vlg|vm|vmg|tr|trg) (\S+) (\d{4}-\d{2}-\d{2})\s*$")
+XR_ID = re.compile(r'"(?:id|password)"\s*:\s*"([^"]{4,80})"')
+DATE_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def okdate(x):
+    if not DATE_RX.match(x or ""):
+        return False
+    try:
+        datetime.date.fromisoformat(x)
+        return True
+    except ValueError:
+        return False
+
+
+def xray_exp():
+    """cap jari UUID -> tarikh tamat, dibaca terus dari config xray VPS ni (baris '#vl user 2026-12-31' dan baris klien selepasnya)."""
+    return {h: v[0] for h, v in xray_info().items()}
+
+
+def xray_info():
+    """cap jari UUID -> (tarikh tamat, nama akaun)."""
+    try:
+        m = os.stat(XRAY_CFG).st_mtime
+    except OSError:
+        return {}
+    if _xc["m"] == m:
+        return _xc["d"]
+    d = {}
+    try:
+        with open(XRAY_CFG, errors="replace") as f:
+            pend = None
+            for line in f:
+                if pend:
+                    mm = XR_ID.search(line)
+                    if mm and okdate(pend[1]):
+                        d[uhash(mm.group(1))] = (pend[1], pend[0][:40])
+                    pend = None
+                    continue
+                mk = XR_MARK.match(line.strip())
+                if mk:
+                    pend = (mk.group(1), mk.group(2))
+    except OSError:
+        return {}
+    _xc["m"], _xc["d"] = m, d
+    return d
+
+
+# ---------------------------------------------------------------- peranti
+devs = {}
+dev_dirty = [False]
+cfg = {"rd": 1, "pol": "allow"}
+FIELD_RX = re.compile(r"[^\w .+/()-]")
+ID32 = re.compile(r"^[0-9a-f]{32}$")
+
+
+def clean(v, n=40):
+    return FIELD_RX.sub("", str(v))[:n].strip()
+
+
+def cfg_load():
+    try:
+        c = json.load(open(DEVCFG_FILE))
+        cfg["rd"] = 0 if c.get("rd") == 0 else 1
+        cfg["pol"] = c.get("pol") if c.get("pol") in ("allow", "root", "maybe") else "allow"
+    except Exception:
+        pass
+
+
+def cfg_save():
+    tmp = DEVCFG_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(cfg, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, DEVCFG_FILE)
+
+
+def blocked(e):
+    """Disekat? Pilihan pemilik (ov: 1 block, 2 benar) menang atas polisi root."""
+    if e["ov"] == 1:
+        return True
+    if e["ov"] == 2:
+        return False
+    return (cfg["pol"] == "root" and e["x"] == 2) or (cfg["pol"] == "maybe" and e["x"] in (1, 2))
+
+
+def dload():
+    cfg_load()
+    try:
+        d = json.load(open(DEV_FILE))
+    except Exception:
+        d = {}
+    out = {}
+    if isinstance(d, dict):
+        for k, e in d.items():
+            if ID32.match(str(k)) and isinstance(e, dict):
+                try:
+                    out[k] = {"m": clean(e.get("m", "")), "b": clean(e.get("b", "")), "s": int(e.get("s") or 0), "r": clean(e.get("r", ""), 12),
+                              "x": min(3, max(0, int(e.get("x") or 0))), "v": clean(e.get("v", ""), 16),
+                              "f": [h for h in (e.get("f") or []) if ID32.match(str(h))][:40],
+                              "fs": int(e.get("fs") or 0), "ls": int(e.get("ls") or 0),
+                              "ov": int(e["ov"]) if e.get("ov") in (0, 1, 2) else (1 if e.get("blk") else 0)}
+                except (TypeError, ValueError):
+                    pass
+    devs.clear()
+    devs.update(out)
+
+
+def dflush():
+    with lock:
+        if not dev_dirty[0]:
+            return
+        dev_dirty[0] = False
+        data = json.dumps(devs, ensure_ascii=False)
+    tmp = DEV_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, DEV_FILE)
+
+
+def dev_flusher():
+    while True:
+        time.sleep(20)
+        try:
+            dflush()
+        except Exception:
+            pass
+
+
+def dev_report(f):
+    """Terima laporan app. Jawapan JSON: b = 1 kalau peranti disekat; rd = 1 kalau app patut kesan root; need = 1 kalau app patut hantar laporan penuh."""
+    i = one(f, "i")
+    if not ID32.match(i):
+        return None
+    now = int(time.time())
+    full = bool(one(f, "m") or one(f, "x"))
+    with lock:
+        e = devs.get(i)
+        if e is None:
+            if not full:
+                return {"b": 0, "rd": cfg["rd"], "need": 1}
+            if len(devs) >= MAX_DEV:
+                old = [k for k, v in devs.items() if v["ov"] != 1]
+                if not old:
+                    return {"b": 0, "rd": cfg["rd"]}
+                devs.pop(min(old, key=lambda k: devs[k]["ls"]), None)
+            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "v": "", "f": [], "fs": now, "ls": now, "ov": 0}
+        if full:
+            e["m"], e["b"], e["r"], e["v"] = clean(one(f, "m")), clean(one(f, "b")), clean(one(f, "r"), 12), clean(one(f, "v"), 16)
+            try:
+                e["s"] = int(one(f, "s") or 0)
+            except ValueError:
+                e["s"] = 0
+            xv = one(f, "x")
+            e["x"] = 3 if xv == "3" else (2 if xv == "2" else (1 if xv == "1" else 0))
+            e["f"] = [h for h in one(f, "f").lower().split(",") if ID32.match(h)][:40]
+        e["ls"] = now
+        dev_dirty[0] = True
+        return {"b": 1 if blocked(e) else 0, "rd": cfg["rd"]}
+
+
+def dev_names(e):
+    info = xray_info()
+    names = []
+    for h in e["f"]:
+        n = info.get(h, ("", ""))[1]
+        if n and n not in names:
+            names.append(n)
+    return names[:4]
+
+
+def nblank():
+    return {"all": None, "list": []}
+
+
+def nload():
+    try:
+        d = json.load(open(NOTE_FILE))
+    except Exception:
+        return nblank()
+    if not isinstance(d, dict):
+        return nblank()
+    a = d.get("all")
+    alln = None
+    if isinstance(a, dict) and str(a.get("t", "")).strip():
+        alln = {"t": str(a["t"])[:MAX_NOTE_LEN], "ts": int(a.get("ts") or 0)}
+    out = []
+    for e in d.get("list") or []:
+        if not isinstance(e, dict) or not UU_RX.match(str(e.get("u", ""))):
+            continue
+        x = str(e.get("x", "")) if okdate(str(e.get("x", ""))) else ""
+        t = str(e.get("t", "")).strip()[:MAX_NOTE_LEN]
+        if t or x:
+            u = str(e["u"]).strip().lower()
+            out.append({"u": u, "h": uhash(u), "n": str(e.get("n", ""))[:40], "t": t, "x": x, "ts": int(e.get("ts") or 0)})
+    return {"all": alln, "list": out[:MAX_NOTES]}
+
+
+def nsave(d):
+    tmp = NOTE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"all": d["all"], "list": [{k: e[k] for k in ("u", "n", "t", "x", "ts")} for e in d["list"]]}, f, ensure_ascii=False)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, NOTE_FILE)
+
+
+def nota_for(hs):
+    """Nota untuk semua + nota yang padan dengan cap jari [hs]. Tak pernah pulangkan UUID."""
+    d = nload()
+    want = {h for h in hs if re.fullmatch(r"[0-9a-f]{32}", h)}
+    mine = sorted(({"t": e["t"], "ts": e["ts"]} for e in d["list"] if e["h"] in want and e["t"]), key=lambda x: -x["ts"])
+    auto = xray_exp()
+    ex = {h: auto[h] for h in want if h in auto}
+    for e in d["list"]:  # tarikh yang pemilik taip menggantikan yang dibaca automatik
+        if e["h"] in want and e["x"]:
+            ex[e["h"]] = e["x"]
+    a = d["all"]
+    return {"all": a["t"] if a else "", "ats": a["ts"] if a else 0, "mine": mine[:5], "exp": sorted(set(ex.values()))[:10]}
+
+
+def nact(d, f, a):
+    """Ubah nota [d] ikut tindakan [a]. Pulangkan (kod mesej, bilangan)."""
+    now = int(time.time())
+    if a == "all":
+        txt = one(f, "t").strip()[:MAX_NOTE_LEN]
+        d["all"] = {"t": txt, "ts": now} if txt else None
+        return ("nsaved" if txt else "nremoved"), 0
+    if a == "add":
+        txt = one(f, "t").strip()[:MAX_NOTE_LEN]
+        xd = one(f, "x").strip()
+        if xd and not okdate(xd):
+            return "nbad", 0
+        idx = {e["h"]: e for e in d["list"]}
+        n = 0
+        for line in one(f, "u").splitlines():
+            parts = line.strip().split(None, 1)
+            if not parts or not UU_RX.match(parts[0]):
+                continue
+            u = parts[0].lower()
+            name = parts[1].strip()[:40] if len(parts) > 1 else ""
+            h = uhash(u)
+            if h in idx:
+                e = idx[h]
+                if txt:
+                    e["t"], e["ts"] = txt, now
+                if xd:
+                    e["x"] = xd
+                if name:
+                    e["n"] = name
+            else:
+                if len(d["list"]) >= MAX_NOTES:
+                    return ("nfull", n) if n == 0 else ("nadded", n)
+                e = {"u": u, "h": h, "n": name, "t": txt, "x": xd, "ts": now}
+                d["list"].append(e)
+                idx[h] = e
+            n += 1
+        if (not txt and not xd) or n == 0:
+            return "nbad", 0
+        return "nadded", n
+    if a.startswith("del:"):
+        h = a[4:]
+        d["list"] = [e for e in d["list"] if e["h"] != h]
+        return "nremoved", 0
+    if a == "clear":
+        d["list"] = []
+        return "ncleared", 0
+    return "nsaved", 0
 
 
 # ---------------------------------------------------------------- YouTube
@@ -3593,33 +3936,46 @@ CSS = """body{margin:0;background:#0b0805;color:#ffd9a0;font:16px/1.5 system-ui,
 main{max-width:560px;margin:0 auto;padding:16px}h1{font-size:22px;color:#ffb347;margin:0}
 h2{font-size:17px;color:#ffb347;margin:22px 0 8px}.s{color:#c79a57;font-size:14px;margin:4px 0 0}
 .card{background:#181108;border:1px solid #4a3418;border-radius:12px;padding:12px;margin-top:10px}
-input[type=text],input[type=password],textarea,input[type=file]{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #4a3418;background:#120d06;color:#ffd9a0;font-size:16px}
+select,input[type=text],input[type=password],textarea,input[type=file]{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #4a3418;background:#120d06;color:#ffd9a0;font-size:16px}
 textarea{min-height:110px}button{padding:11px 14px;border:0;border-radius:10px;background:#ffb347;color:#0b0805;font-size:15px;font-weight:700;margin-top:10px}
 button.x{background:#6b2a1a;color:#ffd9a0;margin:0}button.g{background:#2b1e0f;color:#ffd9a0;border:1px solid #4a3418;margin:0;padding:8px 11px}
 .r{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #2b1e0f}.r:first-child{border-top:0}
 .i{width:24px;color:#c79a57}.t{flex:1;min-width:0}.t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .t small{color:#c79a57}.b{display:flex;gap:6px}.m{background:#2a1d0e;border:1px solid #8a6a3a;padding:10px 12px;border-radius:10px;margin-top:12px}
 .lg{float:right;font-size:14px}.lg a{color:#c79a57;text-decoration:none;margin-left:10px}
+a.nv{display:inline-block;margin-top:12px;margin-right:14px;color:#ffb347;font-weight:700;text-decoration:none}
+.bd{display:inline-block;padding:2px 8px;border-radius:8px;font-size:12px;font-weight:700;margin-right:6px;background:#2b1e0f;color:#c79a57}
+.bd.rt{background:#7a4a10;color:#ffe0a8}.bd.bl{background:#8a2a1a;color:#ffe0d8}.bd.nw{background:#1f4a2a;color:#d8ffe0}
+a.fl{color:#c79a57;margin-right:12px}a.fl.on{color:#ffb347;font-weight:700}
+.nt{white-space:pre-wrap;word-break:break-word;color:#ffd9a0}
 img{width:64px;height:48px;border-radius:6px;object-fit:cover;background:#2b1e0f}label.c{display:flex;gap:10px;align-items:center;margin:8px 0}
 label.c input{width:20px;height:20px}.row2{display:flex;gap:8px}.row2 input{flex:1}.row2 button{margin-top:0}"""
 
 
-def page(lang, body, authed=False):
+def page(lang, body, authed=False, path="/admin", tk="title", sk="sub"):
     t = T[lang]
     other = "en" if lang == "ms" else "ms"
-    top = '<div class="lg"><a href="/admin?l=%s">%s</a>%s</div>' % (
-        other, "English" if lang == "ms" else "Bahasa Melayu",
+    top = '<div class="lg"><a href="%s?l=%s">%s</a>%s</div>' % (
+        path, other, "English" if lang == "ms" else "Bahasa Melayu",
         ('<a href="/logout">%s</a>' % esc(t["logout"])) if authed else "")
     return ('<!doctype html><html lang="%s"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>%s</style></head>'
             '<body><main>%s<h1>%s</h1><p class="s">%s</p>%s</main></body></html>') % (
-        lang, esc(t["title"]), CSS, top, esc(t["title"]), esc(t["sub"]), body)
+        lang, esc(t[tk]), CSS, top, esc(t[tk]), esc(t[sk]), body)
+
+
+def navbar(lang, cur):
+    t = T[lang]
+    items = (("songs", "/admin", t["nav_songs"]), ("notes", "/admin/nota", t["nav_notes"]), ("dev", "/admin/dev", t["nav_dev"]))
+    return "".join('<a class="nv" href="%s"%s>%s</a>' % (u, ' style="color:#ffd9a0"' if k == cur else "", esc(n)) for k, u, n in items if k != cur)
 
 
 def msg_text(lang, code, n):
     t = T[lang]
     if code == "added":
         return "%s %s" % (n, t["m_added"])
+    if code == "nadded":
+        return "%s %s" % (n, t["m_nadded"])
     return t.get("m_" + code, "")
 
 
@@ -3639,6 +3995,7 @@ def kind_label(lang, s):
 def dash_html(lang, st, q="", results=None, m=""):
     t = T[lang]
     h = []
+    h.append(navbar(lang, "songs"))
     if m:
         h.append('<div class="m">%s</div>' % esc(m))
     h.append('<div class="card"><b>%s:</b> %s &middot; %d %s &middot; %s %d</div>' % (
@@ -3690,6 +4047,117 @@ def dash_html(lang, st, q="", results=None, m=""):
     h.append('<form class="card" method="post" action="/do" enctype="multipart/form-data"><input type="hidden" name="a" value="upload">'
              '<input type="file" name="fail" accept="audio/*" required><button type="submit">%s</button></form>' % esc(t["upload_btn"]))
     return page(lang, "".join(h), True)
+
+
+def ago(lang, sec):
+    t = T[lang]
+    if sec < 90:
+        return t["d_never"]
+    if sec < 3600 * 2:
+        return "%d %s" % (sec // 60, t["d_min"])
+    if sec < 86400 * 2:
+        return "%d %s" % (sec // 3600, t["d_hour"])
+    return "%d %s" % (sec // 86400, t["d_day"])
+
+
+def dev_html(lang, filt="all", m=""):
+    t = T[lang]
+    now = int(time.time())
+    with lock:
+        items = [dict(e, id=k) for k, e in devs.items()]
+    n_root = sum(1 for e in items if e["x"] in (1, 2))
+    n_blk = sum(1 for e in items if blocked(e))
+    if filt == "root":
+        items = [e for e in items if e["x"] in (1, 2)]
+    elif filt == "blk":
+        items = [e for e in items if blocked(e)]
+    items.sort(key=lambda e: -e["ls"])
+    h = [navbar(lang, "dev")]
+    if m:
+        h.append('<div class="m">%s</div>' % esc(m))
+    h.append('<div class="card"><b>%s:</b> %d &middot; <b>%s:</b> %d &middot; <b>%s:</b> %d</div>' % (
+        esc(t["d_total"]), len(devs), esc(t["d_root"]), n_root, esc(t["d_blk"]), n_blk))
+    sel = lambda v: " selected" if cfg["pol"] == v else ""
+    h.append('<form class="card" method="post" action="/devdo"><input type="hidden" name="a" value="cfg"><b>%s</b>'
+             '<label class="c"><input type="checkbox" name="rd" value="1"%s>%s</label><label>%s</label>'
+             '<select name="pol"><option value="allow"%s>%s</option><option value="root"%s>%s</option><option value="maybe"%s>%s</option></select>'
+             '<p class="s">%s</p><button type="submit">%s</button></form>' % (
+                 esc(t["d_cfg"]), " checked" if cfg["rd"] else "", esc(t["d_rd"]), esc(t["d_pol"]),
+                 sel("allow"), esc(t["d_pol_allow"]), sel("root"), esc(t["d_pol_root"]), sel("maybe"), esc(t["d_pol_maybe"]),
+                 esc(t["d_pol_note"]), esc(t["d_save"])))
+    h.append('<p>%s</p>' % "".join('<a class="fl%s" href="/admin/dev?f=%s">%s</a>' % (" on" if filt == k else "", k, esc(t[lbl]))
+                                    for k, lbl in (("all", "d_f_all"), ("root", "d_f_root"), ("blk", "d_f_blk"))))
+    if not items:
+        h.append('<div class="card s">%s</div>' % esc(t["d_empty"]))
+    for e in items[:300]:
+        title = " ".join(x for x in (e["b"], e["m"]) if x) or "?"
+        sub = ("Android %s" % e["r"]) if e["r"] else ""
+        badges = ""
+        isb = blocked(e)
+        if isb:
+            badges += '<span class="bd bl">%s%s</span>' % (esc(t["d_blocked"]), (" (%s)" % esc(t["d_by_pol"])) if e["ov"] == 0 else "")
+        elif e["ov"] == 2:
+            badges += '<span class="bd nw">%s</span>' % esc(t["d_allowed"])
+        if e["x"] == 3:
+            badges += '<span class="bd">%s</span>' % esc(t["d_root_off"])
+        elif e["x"] == 2:
+            badges += '<span class="bd rt">%s</span>' % esc(t["d_root_yes"])
+        elif e["x"] == 1:
+            badges += '<span class="bd rt">%s</span>' % esc(t["d_root_maybe"])
+        else:
+            badges += '<span class="bd">%s</span>' % esc(t["d_root_no"])
+        if now - e["fs"] < 86400:
+            badges += '<span class="bd nw">%s</span>' % esc(t["d_new"])
+        names = dev_names(e)
+        acc = ('<br><small>%s: %s</small>' % (esc(t["d_acc"]), esc(", ".join(names)))) if names else ""
+        btn = ('<button class="g" name="a" value="allow:%s">%s</button>' % (e["id"], esc(t["d_allow"]))) if isb else (
+            '<button class="x" name="a" value="block:%s" onclick="return confirm(\'%s\')">%s</button>' % (
+                e["id"], esc(t["d_sure_block"]).replace("'", ""), esc(t["d_block"])))
+        if e["ov"] != 0:
+            btn += ' <button class="g" name="a" value="reset:%s">%s</button>' % (e["id"], esc(t["d_reset"]))
+        h.append('<form class="card" method="post" action="/devdo"><div><b>%s</b> <small>%s</small></div><div style="margin:6px 0">%s</div>'
+                 '<small>%s: %s &middot; %s: %s &middot; %s %s</small>%s<div class="b" style="margin-top:10px">%s '
+                 '<button class="g" name="a" value="del:%s" onclick="return confirm(\'%s\')">%s</button></div></form>' % (
+                     esc(title), esc(sub), badges, esc(t["d_first"]), esc(time.strftime("%Y-%m-%d", time.localtime(e["fs"]))),
+                     esc(t["d_last"]), esc(ago(lang, now - e["ls"])), esc(t["d_app"]), esc(e["v"]), acc, btn,
+                     e["id"], esc(t["d_sure_del"]).replace("'", ""), esc(t["d_del"])))
+    return page(lang, "".join(h), True, "/admin/dev", "dtitle", "dsub")
+
+
+def nota_html(lang, d, m=""):
+    t = T[lang]
+    h = [navbar(lang, "notes")]
+    if m:
+        h.append('<div class="m">%s</div>' % esc(m))
+    a = d["all"]
+    h.append("<h2>%s</h2>" % esc(t["n_all"]))
+    h.append('<form class="card" method="post" action="/nota"><input type="hidden" name="a" value="all">'
+             '<textarea name="t" maxlength="%d" placeholder="%s">%s</textarea><button type="submit">%s</button></form>' % (
+                 MAX_NOTE_LEN, esc(t["n_all_ph"]), esc(a["t"]) if a else "", esc(t["n_save"])))
+    h.append("<h2>%s</h2>" % esc(t["n_one"]))
+    h.append('<form class="card" method="post" action="/nota"><input type="hidden" name="a" value="add">'
+             '<label>%s</label><textarea name="u" placeholder="%s" required></textarea>'
+             '<label>%s</label><textarea name="t" maxlength="%d" placeholder="%s"></textarea>'
+             '<label>%s</label><input type="date" name="x" style="width:100%%;box-sizing:border-box;padding:12px;border-radius:10px;'
+             'border:1px solid #4a3418;background:#120d06;color:#ffd9a0;font-size:16px">'
+             '<button type="submit">%s</button></form>' % (
+                 esc(t["n_uuid"]), esc(t["n_uuid_ph"]), esc(t["n_text"]), MAX_NOTE_LEN, esc(t["n_text_ph"]), esc(t["n_exp"]), esc(t["n_send"])))
+    h.append('<p class="s">%s <b>%d</b></p>' % (esc(t["n_auto"]), len(xray_exp())))
+    h.append("<h2>%s (%d)</h2>" % (esc(t["n_list"]), len(d["list"])))
+    h.append('<form class="card" method="post" action="/nota">')
+    if not d["list"]:
+        h.append('<p class="s">%s</p>' % esc(t["n_empty"]))
+    for e in sorted(d["list"], key=lambda x: -x["ts"]):
+        who = (esc(e["n"]) + " &middot; " if e["n"] else "") + esc(e["u"][:8]) + "&hellip;" + esc(e["u"][-4:])
+        extra = ('<br><small>%s: %s</small>' % (esc(t["n_exp_is"]), esc(e["x"]))) if e["x"] else ""
+        h.append('<div class="r"><div class="t"><b>%s</b><span class="nt">%s</span>%s</div><div class="b">'
+                 '<button class="x" name="a" value="del:%s">%s</button></div></div>' % (
+                     who, esc(e["t"]), extra, esc(e["h"]), esc(t["n_rm"])))
+    if d["list"]:
+        h.append('<button class="x" style="margin-top:10px" type="submit" name="a" value="clear" onclick="return confirm(\'%s\')">%s</button>' % (
+            esc(t["n_sure"]).replace("'", ""), esc(t["n_clear"])))
+    h.append("</form>")
+    return page(lang, "".join(h), True, "/admin/nota", "ntitle", "nsub")
 
 
 # ---------------------------------------------------------------- pelayan
@@ -3749,6 +4217,10 @@ class H(BaseHTTPRequestHandler):
         if path == "/lagu.json":
             d = json.dumps(self._public(), ensure_ascii=False)
             return self._send(200, d, "application/json", {"Access-Control-Allow-Origin": "*"})
+        if path == "/nota":
+            hs = ((qs.get("h") or [""])[0])[:1500].split(",")[:40]
+            d = json.dumps(nota_for([x.strip().lower() for x in hs]), ensure_ascii=False)
+            return self._send(200, d, "application/json", {"Access-Control-Allow-Origin": "*"})
         if path.startswith("/f/"):
             return self._file(path[3:])
         if path == "/nonce":
@@ -3758,6 +4230,34 @@ class H(BaseHTTPRequestHandler):
             if c:
                 sessions.pop(c.value, None)
             return self._redirect("/admin", [self._ck("kl", "", 0)])
+        if path == "/admin/dev":
+            lang = self._lang()
+            cks = []
+            if qs.get("l") and qs["l"][0] in T:
+                lang = qs["l"][0]
+                cks.append(self._ck("l", lang, 31536000))
+            if not self._authed():
+                return self._send(200, login_html(lang), cookies=cks)
+            m = ""
+            if qs.get("m"):
+                m = msg_text(lang, qs["m"][0], "0")
+            filt = (qs.get("f") or ["all"])[0]
+            return self._send(200, dev_html(lang, filt if filt in ("all", "root", "blk") else "all", m), cookies=cks)
+        if path == "/admin/nota":
+            lang = self._lang()
+            cks = []
+            if qs.get("l") and qs["l"][0] in T:
+                lang = qs["l"][0]
+                cks.append(self._ck("l", lang, 31536000))
+            if not self._authed():
+                return self._send(200, login_html(lang), cookies=cks)
+            m = ""
+            if qs.get("m"):
+                n = (qs.get("n") or ["0"])[0]
+                m = msg_text(lang, qs["m"][0], n if n.isdigit() else "0")
+            with lock:
+                d = nload()
+            return self._send(200, nota_html(lang, d, m), cookies=cks)
         if path in ("/", "/admin"):
             lang = self._lang()
             cks = []
@@ -3847,6 +4347,55 @@ class H(BaseHTTPRequestHandler):
             return self._login(lang)
         if path == "/auth":
             return self._auth()
+        if path == "/dev":
+            body = self._body(8192)
+            if body is None:
+                return self._send(400, "{}", "application/json")
+            r = dev_report(parse_form(self.headers.get("Content-Type", ""), body))
+            if r is None:
+                return self._send(400, "{}", "application/json")
+            return self._send(200, json.dumps(r), "application/json")
+        if path == "/devdo":
+            if not self._authed():
+                return self._redirect("/admin")
+            body = self._body(MAX_FORM)
+            f = parse_form(self.headers.get("Content-Type", ""), body or b"")
+            op, _, i = one(f, "a").partition(":")
+            code = "dallowed"
+            if op == "cfg":
+                with lock:
+                    cfg["rd"] = 1 if one(f, "rd") == "1" else 0
+                    cfg["pol"] = one(f, "pol") if one(f, "pol") in ("allow", "root", "maybe") else "allow"
+                    cfg_save()
+                return self._redirect("/admin/dev?m=dcfg")
+            with lock:
+                e = devs.get(i) if ID32.match(i) else None
+                if e is not None:
+                    if op == "block":
+                        e["ov"], code = 1, "dblocked"
+                    elif op in ("allow", "unblock"):
+                        e["ov"], code = 2, "dallowed"
+                    elif op == "reset":
+                        e["ov"], code = 0, "dreset"
+                    elif op == "del":
+                        devs.pop(i, None)
+                        code = "ddeleted"
+                    dev_dirty[0] = True
+            dflush()
+            return self._redirect("/admin/dev?m=%s" % code)
+        if path == "/nota":
+            if not self._authed():
+                return self._redirect("/admin")
+            ct = self.headers.get("Content-Type", "")
+            body = self._body(MAX_FORM)
+            if body is None:
+                return self._redirect("/admin/nota?m=nbad")
+            f = parse_form(ct, body)
+            with lock:
+                d = nload()
+                code, n = nact(d, f, one(f, "a"))
+                nsave(d)
+            return self._redirect("/admin/nota?m=%s&n=%d" % (code, n))
         if path != "/do":
             return self._send(404, "tiada")
         if not self._authed():
@@ -4006,6 +4555,8 @@ class Server(ThreadingHTTPServer):
 
 def main():
     global USE_TLS
+    dload()
+    threading.Thread(target=dev_flusher, daemon=True).start()
     httpd = Server(("0.0.0.0", PORT), H)
     crt, key = "/etc/xray/xray.crt", "/etc/xray/xray.key"
     if os.path.exists(crt) and os.path.exists(key):
@@ -4028,7 +4579,7 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod 700 "$D/server.py"
-echo 7 > "$D/ver"
+echo 11 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -4238,7 +4789,7 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "7" ]; then
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "11" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
