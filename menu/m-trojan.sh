@@ -125,37 +125,76 @@ kn_row()   { printf '%b│%b %b%-10s%b: %s%b\n' "$COLOR1" "$NC" "$COLOR1" "$1" "
 kn_item1() { printf '%b│%b %b[%b%s%b]%b %s\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$1" "$WH" "$NC" "$2"; }
 # pautan / teks panjang: baris sendiri tanpa sempadan supaya senang salin
 kn_link()  { printf '%b│ %s%b\n%b%s%b\n' "$COLOR1" "$1" "$NC" "$WH" "$2" "$NC"; }
-# Blok salin untuk Telegram: setiap link dalam backtick, tampal terus kat Telegram jadi teks mono (tap untuk salin).
+# Blok salin untuk Telegram: tampal terus kat Telegram, link jadi teks mono (tap untuk salin).
 # Baca dari kotak akaun (fail log) supaya sama dengan paparan. Tak ubah fail log.
 KN_TG_ROWS='User|Host|Had IP|Kuota|Tamat'
-KN_TG_MONO=''
+KN_TG_MONO='User|Host'
 kn_tg() {
     local f="$1" out
     [ -s "$f" ] || return 0
-    out="$(sed 's/\x1B\[[0-9;]*m//g' "$f" | awk -v rows="$KN_TG_ROWS" -v mono="$KN_TG_MONO" '
-        /│$/ { next }
-        $0 ~ ("^│ (" rows ") ") { l=$0; sub(/^│ /,"",l); k=l; sub(/[ ]*: .*/,"",k); v=l; sub(/^[^:]*: /,"",v)
-            if (mono != "" && k ~ ("^(" mono ")$")) v="`" v "`"
-            print k ": " v; next }
-        /^│ [^:]*$/ { lab=$0; sub(/^│ /,"",lab); nx=1; next }
-        nx { gsub(/^[ \t]+|[ \t]+$/,"")
-            if ($0 ~ /^http[^ ]* +http/) { n=split($0,a,/ +/); print lab; for (i=1;i<=n;i++) print "`" a[i] "`" }
-            else if ($0 != "") printf "%s\n`%s`\n", lab, $0
-            nx=0 }
+    out="$(sed 's/\x1B\[[0-9;]*m//g' "$f" | awk -v rows="$KN_TG_ROWS" -v mono="$KN_TG_MONO" -v brand="${KN_BRAND:-Developer by kancil ecem}" '
+        function sw(s) { if (s != cur) { if (cur != "") print sep; cur = s }; got = 1 }
+        function ic(k) {
+            if (k == "User" || k == "Username") return "👤"
+            if (k == "Password") return "🔐"
+            if (k == "Domain" || k == "Host") return "🌐"
+            if (k == "Had IP") return "📱"
+            if (k == "Kuota") return "📊"
+            if (k == "Tamat") return "⏳"
+            if (k == "NS") return "🧭"
+            if (k == "PubKey") return "🔑"
+            return "🔹"
+        }
+        function lk(lab,   n) {
+            if (lab == "UUID" || lab == "Key") return "🆔 " lab
+            if (lab == "Format OpenClash") return "📄 OpenClash"
+            if (lab == "UDP VIRAL") return "🚀 UDP VIRAL"
+            if (lab == "HTTP COSTUM") return "🌍 HTTP COSTUM"
+            if (lab ~ /^Payload/) return "🧩 " lab
+            if (lab ~ /^OVPN/) return "🔰 " lab
+            if (lab == "Simpan config") return "📄 Simpan config"
+            if (lab ~ /^Link /) {
+                n = substr(lab, 6)
+                if (n == "WS TLS" || n == "TLS") return "🔒 " n
+                if (n == "WS NTLS") return "🔓 " n
+                if (n == "gRPC") return "⚡ " n
+                return "📶 " n
+            }
+            return "🔹 " lab
+        }
+        BEGIN { sep = "━━━━━━━━━━━━━━━━" }
+        /│$/ {
+            if (!t) { x = $0; sub(/^│/, "", x); sub(/│$/, "", x); gsub(/^ +| +$/, "", x); t = x
+                if (t != "") { print "✦ KANCIL ECEM ✦"; print t; print sep } }
+            next }
+        $0 ~ ("^│ (" rows ") ") {
+            l = $0; sub(/^│ /, "", l); k = l; sub(/[ ]*: .*/, "", k); v = l; sub(/^[^:]*: /, "", v)
+            if (k ~ /^(OpenSSH|Dropbear|SSH-WS|SSH-SSL|SSL\/TLS|OVPN WS|OVPN TCP|OVPN UDP|OVPN SSL|UDPGW|SlowDNS)$/) { sw("port"); print "• " k " : " v; next }
+            if (k == "NS" || k == "PubKey") { sw("dns"); print ic(k) " " k " : `" v "`"; next }
+            sw("info")
+            if (mono != "" && k ~ ("^(" mono ")$")) v = "`" v "`"
+            print ic(k) " " k " : " v; next }
+        /^│ [^:]*$/ { lab = $0; sub(/^│ /, "", lab); nx = 1; next }
+        nx { gsub(/^[ \t]+|[ \t]+$/, "")
+            if ($0 ~ /^http[^ ]* +http/) { sw("link"); print lk(lab); n = split($0, a, / +/); for (i = 1; i <= n; i++) print "`" a[i] "`"; print "" }
+            else if ($0 != "") { sw("link"); print lk(lab); print "`" $0 "`"; print "" }
+            nx = 0 }
+        END { if (got) { print sep; print brand } }
     ')"
     [ -n "$out" ] || return 0
     echo ""
-    echo " SALIN KE TELEGRAM (tampal terus, jadi mono)"
-    echo " ----------------------------------------"
+    echo " ▼▼ SALIN DARI BARIS BAWAH INI ▼▼"
     echo "$out"
+    echo " ▲▲ SAMPAI SINI SAHAJA ▲▲"
     echo ""
 }
 # satu link sahaja (paparan tapis telco)
 kn_tg1() {
     echo ""
-    echo " SALIN KE TELEGRAM (tampal terus, jadi mono)"
-    echo " ----------------------------------------"
-    printf '%s\n`%s`\n\n' "Link $1" "$2"
+    echo " ▼▼ SALIN DARI BARIS BAWAH INI ▼▼"
+    printf '%s\n%s\n%s\n`%s`\n\n%s\n%s\n' "✦ KANCIL ECEM ✦" "━━━━━━━━━━━━━━━━" "📶 $1" "$2" "━━━━━━━━━━━━━━━━" "${KN_BRAND:-Developer by kancil ecem}"
+    echo " ▲▲ SAMPAI SINI SAHAJA ▲▲"
+    echo ""
 }
 # Tajuk dengan kesan warna pelangi (boleh dimatikan: menu > SETTING > tema > 13)
 kn_title_r() {
