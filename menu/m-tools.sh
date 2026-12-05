@@ -3230,14 +3230,14 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 tak ada"; exit 1; }
 cat > "$D/server.py" <<'PYEOF'
 #!/usr/bin/env python3
 # Panel lagu Kancil v2: /lagu.json (awam, dibaca app) dan /admin (log masuk, urus senarai lagu).
-import os, re, json, time, secrets, hmac, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
+import os, re, json, time, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 5
+VER = 6
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
@@ -3253,6 +3253,7 @@ os.makedirs(FILES, exist_ok=True)
 lock = threading.Lock()
 fails = {}
 sessions = {}
+nonces = {}
 USE_TLS = False
 
 # ---------------------------------------------------------------- bahasa
@@ -3749,6 +3750,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, d, "application/json", {"Access-Control-Allow-Origin": "*"})
         if path.startswith("/f/"):
             return self._file(path[3:])
+        if path == "/nonce":
+            return self._nonce()
         if path == "/logout":
             c = self._cookies().get("kl")
             if c:
@@ -3841,6 +3844,8 @@ class H(BaseHTTPRequestHandler):
         lang = self._lang()
         if path == "/login":
             return self._login(lang)
+        if path == "/auth":
+            return self._auth()
         if path != "/do":
             return self._send(404, "tiada")
         if not self._authed():
@@ -3856,6 +3861,51 @@ class H(BaseHTTPRequestHandler):
             code, n = self._act(st, f, a)
             save(st)
         self._redirect("/admin?m=%s&n=%d" % (code, n))
+
+    def _nonce(self):
+        """Cabaran sekali guna (60 saat) untuk app Kancil menyemak password tanpa menghantarnya."""
+        now = time.time()
+        with lock:
+            for k in [k for k, v in nonces.items() if v < now]:
+                nonces.pop(k, None)
+            if len(nonces) >= 500:
+                return self._send(429, "{}", "application/json")
+            n = secrets.token_hex(16)
+            nonces[n] = now + 60
+        self._send(200, json.dumps({"n": n}), "application/json")
+
+    def _auth(self):
+        """Semak jawapan HMAC (kunci = PBKDF2 password + nonce). Password tak pernah lalu rangkaian;
+        pelayan bukti balik supaya app tahu ini panel sebenar, bukan pelayan palsu."""
+        ip = self.client_address[0]
+        now = time.time()
+        with lock:
+            recent = [t for t in fails.get(ip, []) if now - t < 600]
+            fails[ip] = recent
+            blocked = len(recent) >= 5
+        if blocked:
+            return self._send(429, '{"ok":false}', "application/json")
+        f = parse_form(self.headers.get("Content-Type", ""), self._body(MAX_FORM) or b"")
+        n = one(f, "n")
+        r = one(f, "r")
+        with lock:
+            exp = nonces.pop(n, 0)
+        try:
+            real = open(PASS_FILE).read().strip()
+        except OSError:
+            real = ""
+        ok = False
+        key = b""
+        if real and exp > now and re.fullmatch(r"[0-9a-f]{32}", n) and re.fullmatch(r"[0-9a-f]{64}", r):
+            key = hashlib.pbkdf2_hmac("sha256", real.encode(), n.encode(), 100000, 32)
+            ok = hmac.compare_digest(hmac.new(key, n.encode(), "sha256").hexdigest(), r)
+        if not ok:
+            with lock:
+                fails.setdefault(ip, []).append(now)
+            time.sleep(1.0)
+            return self._send(403, '{"ok":false}', "application/json")
+        proof = hmac.new(key, ("srv" + n).encode(), "sha256").hexdigest()
+        self._send(200, json.dumps({"ok": True, "p": proof}), "application/json")
 
     def _login(self, lang):
         ip = self.client_address[0]
@@ -3976,7 +4026,7 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod 700 "$D/server.py"
-echo 5 > "$D/ver"
+echo 6 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -4177,6 +4227,7 @@ else
 fi
 echo
 echo "Arahan kawal: lagu (menu) | lagu on | lagu off | lagu info"
+
 KANCIL_LAGU_PANEL_EOF
     bash "$f" "${1:-off}"
     rc=$?
@@ -4186,7 +4237,7 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "5" ]; then
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "6" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
