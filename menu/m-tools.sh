@@ -1,7 +1,8 @@
 #!/bin/bash
 # m-tools - Tools tambahan (ringkasan, cari, nota, peringatan, kesihatan, pantau servis, backup, pindah akaun,
 #           tambah hari semua, amaran login root, uji VPS, bersih VPS, laporan, reboot auto,
-#           trafik akaun, akaun dikongsi, sijil & masa)
+#           trafik akaun, akaun dikongsi, sijil & masa, kad baki pelanggan, tangguh akaun, jam senyap,
+#           amaran kuota, buku jualan, akaun tidur, pulih akaun, doktor akaun)
 # Developer by kancil ecem
 #   m-tools            -> menu
 #   m-tools remind     -> hantar peringatan ke Telegram (untuk cron)
@@ -13,8 +14,15 @@
 #   m-tools sijil      -> perbaharui sijil SSL kalau hampir tamat (untuk cron)
 #   m-tools masa       -> betulkan masa VPS kalau tersasar (untuk cron)
 #   m-tools loginalert IP -> amaran login root (dipanggil oleh /etc/profile.d)
+#   m-tools kad        -> jana semula kad baki pelanggan (untuk cron)
+#   m-tools tangguh    -> sambung semula akaun ditangguh bila tarikhnya sampai (untuk cron)
+#   m-tools senyap     -> rekod pengguna unik jam lepas (untuk cron)
+#   m-tools kuota      -> hantar amaran kuota 80/95/100% ke Telegram (untuk cron)
+#   m-tools tidur      -> rekod akaun yang masih digunakan (untuk cron)
+#   m-tools arkib      -> simpan salinan akaun untuk dipulihkan (untuk cron)
 
 THEME_DIR="/etc/phreakers/theme"
+shopt -u patsub_replacement 2>/dev/null   # bash 5.2+: "&" dalam ${x//a/&b} jadi teks padanan dan merosakkan kn_esc (< dan >)
 KDIR="/etc/kancil"
 NOTA_DIR="$KDIR/nota"
 REMIND_CONF="$KDIR/remind.conf"
@@ -142,6 +150,7 @@ kn_dcol() {   # warna ikut baki hari
     if [ "$1" -le 1 ]; then printf '%b' "$RD"; elif [ "$1" -le 3 ]; then printf '%b' "$YL"; else printf '%b' "$WH"; fi
 }
 kn_dtext() {
+    if [ "$1" -gt 20000 ] 2>/dev/null; then printf 'ditangguh'; return; fi
     if [ "$1" -lt 0 ]; then printf 'tamat %s hari lalu' "$(( -$1 ))"; elif [ "$1" -eq 0 ]; then printf 'hari ini'; else printf '%s hari lagi' "$1"; fi
 }
 kn_user_exists() { kn_rows | awk -F'|' -v u="$1" '$2==u {f=1} END{exit !f}'; }
@@ -550,7 +559,7 @@ bk_run() {   # mod cron / hantar sekarang: buat, hantar, padam
     rm -f "$f"
     return $r
 }
-bk_on()  { printf '%s\n' '30 3 * * * root /usr/bin/m-tools backup >/dev/null 2>&1' > "$BK_CRON" 2>/dev/null && chmod 644 "$BK_CRON"; }
+bk_on()  { printf '%s\n' "$(senyap_when backup 3 30) * * * root /usr/bin/m-tools backup >/dev/null 2>&1" > "$BK_CRON" 2>/dev/null && chmod 644 "$BK_CRON"; }
 bk_off() { rm -f "$BK_CRON"; }
 bk_info() {   # $1 = fail  -> cetak ringkasan
     local w; w=$(mktemp -d) || return 1
@@ -571,7 +580,7 @@ t_backup() {
         clear; echo ""
         kn_top; kn_title "BACKUP TELEGRAM"; kn_mid
         printf '%b│%b Status  : %b\n' "$COLOR1" "$NC" "$st"
-        printf '%b│%b Waktu   : setiap hari 03:30\n' "$COLOR1" "$NC"
+        printf '%b│%b Waktu   : setiap hari %s\n' "$COLOR1" "$NC" "$(senyap_hm backup 3 30)"
         printf '%b│%b Isi     : akaun SSH, VMess, VLess, Trojan\n' "$COLOR1" "$NC"
         printf '%b│%b Ke      : bot Telegram kamu\n' "$COLOR1" "$NC"
         kn_mid
@@ -585,7 +594,7 @@ t_backup() {
         case "$p" in
             1|01)
                 if [ -f "$BK_CRON" ]; then bk_off; echo -e " ${YL}Backup harian dimatikan.${NC}"
-                elif bk_on; then echo -e " ${GR}Backup harian dihidupkan (03:30).${NC}"
+                elif bk_on; then echo -e " ${GR}Backup harian dihidupkan ($(senyap_hm backup 3 30)).${NC}"
                 else echo -e " ${RD}Gagal hidupkan backup.${NC}"; fi
                 sleep 2 ;;
             2|02)
@@ -1109,7 +1118,7 @@ bersih_run() {
     BERSIH_FREED=$(awk -v a="${a:-0}" -v b="${b:-0}" 'BEGIN{v=(a-b)/1024; if (v<0) v=0; printf "%.0f", v}')
     BERSIH_FREE=$(df -h / 2>/dev/null | awk 'NR==2 {print $4}')
 }
-bersih_on()  { printf '%s\n' '40 3 * * 0 root /usr/bin/m-tools bersih >/dev/null 2>&1' > "$BERSIH_CRON" 2>/dev/null && chmod 644 "$BERSIH_CRON"; }
+bersih_on()  { printf '%s\n' "$(senyap_when bersih 3 40) * * 0 root /usr/bin/m-tools bersih >/dev/null 2>&1" > "$BERSIH_CRON" 2>/dev/null && chmod 644 "$BERSIH_CRON"; }
 bersih_off() { rm -f "$BERSIH_CRON"; }
 t_bersih() {
     local p st yn
@@ -1118,7 +1127,7 @@ t_bersih() {
         clear; echo ""
         kn_top; kn_title "BERSIH VPS"; kn_mid
         kn_row "Disk" "$(df -h / 2>/dev/null | awk 'NR==2 {print $3"/"$2" ("$5")"}')"
-        printf '%b│%b Jadual  : %b (Ahad 03:40)\n' "$COLOR1" "$NC" "$st"
+        printf '%b│%b Jadual  : %b (Ahad %s)\n' "$COLOR1" "$NC" "$st" "$(senyap_hm bersih 3 40)"
         printf '%b│%b Dibuang : log lama, cache apt, journal\n' "$COLOR1" "$NC"
         printf '%b│%b           lebih 3 hari, log besar\n' "$COLOR1" "$NC"
         printf '%b│%b Akaun dan tetapan tak disentuh\n' "$COLOR1" "$NC"
@@ -1137,7 +1146,7 @@ t_bersih() {
                 kn_pause ;;
             2|02)
                 if [ -f "$BERSIH_CRON" ]; then bersih_off; echo -e " ${YL}Jadual dimatikan.${NC}"
-                elif bersih_on; then echo -e " ${GR}Jadual dihidupkan (Ahad 03:40).${NC}"
+                elif bersih_on; then echo -e " ${GR}Jadual dihidupkan (Ahad $(senyap_hm bersih 3 40)).${NC}"
                 else echo -e " ${RD}Gagal hidupkan jadual.${NC}"; fi
                 sleep 2 ;;
             0|00|x|X) return ;;
@@ -1224,7 +1233,7 @@ reboot_day() {
     [[ "$d" =~ ^[0-6]$ ]] && echo "$d" || echo 0
 }
 reboot_on() {   # $1 = hari 0-6
-    printf '%s\n' "30 4 * * $1 root /usr/bin/m-tools reboot >/dev/null 2>&1" > "$REBOOT_CRON" 2>/dev/null && chmod 644 "$REBOOT_CRON"
+    printf '%s\n' "$(senyap_when reboot 4 30) * * $1 root /usr/bin/m-tools reboot >/dev/null 2>&1" > "$REBOOT_CRON" 2>/dev/null && chmod 644 "$REBOOT_CRON"
 }
 reboot_off() { rm -f "$REBOOT_CRON"; }
 reboot_run() {   # dipanggil cron: Telegram dulu, lepas tu reboot
@@ -1242,7 +1251,7 @@ t_reboot() {
         clear; echo ""
         kn_top; kn_title "REBOOT AUTO"; kn_mid
         printf '%b│%b Status  : %b\n' "$COLOR1" "$NC" "$st"
-        printf '%b│%b Jadual  : setiap %s 04:30\n' "$COLOR1" "$NC" "${HARI_NAMA[$d]}"
+        printf '%b│%b Jadual  : setiap %s %s\n' "$COLOR1" "$NC" "${HARI_NAMA[$d]}" "$(senyap_hm reboot 4 30)"
         printf '%b│%b Telegram dihantar sebelum reboot\n' "$COLOR1" "$NC"
         printf '%b│%b Sambungan putus lebih kurang 1 minit\n' "$COLOR1" "$NC"
         kn_mid
@@ -1254,14 +1263,14 @@ t_reboot() {
         case "$p" in
             1|01)
                 if [ -f "$REBOOT_CRON" ]; then reboot_off; echo -e " ${YL}Reboot auto dimatikan.${NC}"
-                elif reboot_on "$d"; then echo -e " ${GR}Reboot auto dihidupkan (${HARI_NAMA[$d]} 04:30).${NC}"
+                elif reboot_on "$d"; then echo -e " ${GR}Reboot auto dihidupkan (${HARI_NAMA[$d]} $(senyap_hm reboot 4 30)).${NC}"
                 else echo -e " ${RD}Gagal hidupkan.${NC}"; fi
                 sleep 2 ;;
             2|02)
                 echo " 0=Ahad 1=Isnin 2=Selasa 3=Rabu 4=Khamis 5=Jumaat 6=Sabtu"
                 read -rp " Hari (0-6): " p
                 if [[ "$p" =~ ^[0-6]$ ]] && reboot_on "$p"; then
-                    echo -e " ${GR}Reboot auto hidup: setiap ${HARI_NAMA[$p]} 04:30.${NC}"
+                    echo -e " ${GR}Reboot auto hidup: setiap ${HARI_NAMA[$p]} $(senyap_hm reboot 4 30).${NC}"
                 else echo -e " ${RD}Nombor tak sah.${NC}"; fi
                 sleep 2 ;;
             0|00|x|X) return ;;
@@ -1693,6 +1702,1524 @@ uji_domain() {
     kn_pause
 }
 
+# ======================================================================
+# 18) KAD BAKI PELANGGAN  |  19) TANGGUH AKAUN  |  20) JAM SENYAP
+# ======================================================================
+KAD_DIR="/home/vps/public_html/baki"
+KAD_SECRET="$KDIR/kad.secret"
+KAD_HUBUNG="$KDIR/kad.hubung"
+KAD_CRON="/etc/cron.d/kancil-kad"
+KAD_PORT=81
+TG_DIR="$KDIR/tangguh"
+TG_LIST="$TG_DIR/list.tsv"
+TG_FAR="2099-12-31"
+TG_CRON="/etc/cron.d/kancil-tangguh"
+SENYAP_F="$KDIR/senyap.hour"
+SENYAP_LOG="$KDIR/senyap.log"
+SENYAP_CRON="/etc/cron.d/kancil-senyap"
+
+# ---- pembantu bersama ----
+kn_urlenc() {   # teks -> peratus-kod (selamat untuk pautan)
+    local s="$1" i c out="" LC_ALL=C
+    for (( i=0; i<${#s}; i++ )); do
+        c=${s:i:1}
+        case "$c" in
+            [A-Za-z0-9._~-]) out+="$c" ;;
+            *) out+=$(printf '%%%02X' "'$c") ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+# cari nama (sebahagian pun boleh), pilih nombor. Hasil: KN_PJ (jenis) KN_PU (user) KN_PX (tarikh)
+kn_pick() {
+    local q res n i t u x
+    read -rp " Nama (sebahagian pun boleh): " q
+    q=$(echo "$q" | tr -cd 'A-Za-z0-9_.-')
+    [ -z "$q" ] && return 1
+    res=$(kn_rows | awk -F'|' -v q="$q" 'index(tolower($2),tolower(q))' | head -n 9)
+    if [ -z "$res" ]; then echo -e " ${RD}Tiada padanan.${NC}"; return 1; fi
+    n=$(printf '%s\n' "$res" | wc -l)
+    if [ "$n" -gt 1 ]; then
+        i=0
+        while IFS='|' read -r t u x; do
+            i=$((i+1)); printf ' %d) %-7s %-14.14s %s\n' "$i" "$t" "$u" "$x"
+        done <<< "$res"
+        read -rp " Pilih nombor: " i
+        if ! [[ "$i" =~ ^[1-9]$ ]] || [ "$i" -gt "$n" ]; then echo -e " ${RD}Pilihan tak sah.${NC}"; return 1; fi
+        res=$(printf '%s\n' "$res" | sed -n "${i}p")
+    fi
+    IFS='|' read -r KN_PJ KN_PU KN_PX <<< "$res"
+    [ -n "$KN_PU" ]
+}
+# nombor telefon dari nota -> format antarabangsa (Malaysia 60..., Singapura 65..., Indonesia 62...)
+kn_phone() {
+    local n
+    n=$(printf '%s' "$1" | grep -oE '\+?[0-9][0-9 -]{8,14}[0-9]' | head -n1 | tr -cd '0-9')
+    [ -n "$n" ] || return 1
+    case "$n" in
+        60*) ;;
+        0*) n="6$n" ;;
+        1*) n="60$n" ;;
+        6[25]*) ;;
+        *) return 1 ;;
+    esac
+    [ "${#n}" -ge 10 ] && [ "${#n}" -le 14 ] && echo "$n"
+}
+
+# ---------- 18) KAD BAKI ----------
+# Halaman statik tiap akaun di /home/vps/public_html/baki/<token>.html (dihidang nginx port 81).
+# Pelanggan buka pautan sendiri: tarikh tamat, baki hari, kuota. Tiada UUID, kata laluan atau pautan akaun.
+kad_secret() {
+    if [ ! -s "$KAD_SECRET" ]; then
+        mkdir -p "$KDIR" 2>/dev/null
+        od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' > "$KAD_SECRET"
+        chmod 600 "$KAD_SECRET" 2>/dev/null
+    fi
+    cat "$KAD_SECRET" 2>/dev/null
+}
+kad_token() { printf '%s' "${KAD_S:-$(kad_secret)}:$1:$2" | sha256sum | cut -c1-20; }
+kad_host()  { echo "${domain:-$(hostname -I 2>/dev/null | awk '{print $1}')}"; }
+kad_url()   { echo "http://$(kad_host):${KAD_PORT}/baki/$(kad_token "$1" "$2").html"; }
+kad_wa()    { cat "$KAD_HUBUNG" 2>/dev/null | tr -cd '0-9' | cut -c1-15; }
+kad_used() {   # JENIS USER -> bait digunakan (kosong kalau tiada rekod)
+    local f b=""
+    case "$1" in VMESS) f="/etc/limit/vmess/$2";; VLESS) f="/etc/limit/vless/$2";; TROJAN) f="/etc/limit/trojan/$2";; *) return 0;; esac
+    [ -f "$f" ] && b=$(head -n1 "$f" | tr -cd '0-9')
+    [ -n "$b" ] && echo "$b"
+    return 0
+}
+kad_limit() {   # JENIS USER -> bait had (kosong = tanpa had)
+    local f b=""
+    case "$1" in VMESS) f="/etc/vmess/$2";; VLESS) f="/etc/vless/$2";; TROJAN) f="/etc/trojan/$2";; *) return 0;; esac
+    [ -f "$f" ] && b=$(head -n1 "$f" | tr -cd '0-9')
+    if [ -n "$b" ] && [ "${#b}" -le 15 ] && [ "$b" -gt 0 ] && [ "$b" -lt $((9999 * 1073741824)) ]; then echo "$b"; fi
+    return 0
+}
+kad_page() {   # JENIS USER TARIKH_TAMAT  -> HTML di stdout
+    local t="$1" u="$2" x="$3" d st cls big bigl tamat lim used pct qrow="" wa wabtn="" upd ue iplim paused=0 sisa notis nt
+    ue=$(kn_esc "$u")
+    if tg_has "$t" "$u"; then
+        paused=1; sisa=$(tg_get "$t" "$u" 3); d=${sisa:-0}
+        st="DITANGGUH"; cls="tg"; big="$d"; bigl="hari disimpan (sambung bila diaktifkan semula)"
+        tamat="Ditangguhkan"
+    else
+        d=$(kn_days "$x")
+        if [ "$d" -lt 0 ]; then st="TAMAT"; cls="bd"; big="0"; bigl="tamat $(( -d )) hari lalu"
+        elif [ "$d" -eq 0 ]; then st="TAMAT HARI INI"; cls="wn"; big="0"; bigl="tamat hari ini"
+        elif [ "$d" -le 3 ]; then st="HAMPIR TAMAT"; cls="wn"; big="$d"; bigl="hari lagi"
+        else st="AKTIF"; cls="ok"; big="$d"; bigl="hari lagi"; fi
+        tamat="$x"
+    fi
+    iplim=$(kn_iplim "$t" "$u")
+    if [ "$t" = "SSH" ]; then
+        qrow='<div class="r"><span>Kuota</span><span>Tiada had</span></div>'
+    else
+        lim=$(kad_limit "$t" "$u"); used=$(kad_used "$t" "$u")
+        if [ -n "$lim" ]; then
+            pct=$(awk -v a="${used:-0}" -v b="$lim" 'BEGIN{p=a*100/b; if(p>100)p=100; printf "%d", p}')
+            qrow="<div class=\"r\"><span>Kuota</span><span>$(kn_size "${used:-0}") / $(kn_size "$lim")</span></div><div class=\"bar\"><i style=\"width:${pct}%\"></i></div>"
+        elif [ -n "$used" ]; then
+            qrow="<div class=\"r\"><span>Kuota</span><span>Tanpa had (guna $(kn_size "$used"))</span></div>"
+        else
+            qrow='<div class="r"><span>Kuota</span><span>Tanpa had</span></div>'
+        fi
+    fi
+    wa=$(kad_wa)
+    if [ -n "$wa" ]; then
+        wabtn="<a class=\"w\" href=\"https://wa.me/${wa}?text=$(kn_urlenc "Salam, nak sambung akaun $t $u")\">Sambung / tanya di WhatsApp</a>"
+    fi
+    upd=$(date '+%Y-%m-%d %H:%M')
+    notis=""
+    nt=$(umum_get) && notis="<div class=\"nt\">$(kn_esc "$nt")</div>"
+    cat <<EOF
+<!DOCTYPE html>
+<html lang="ms"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Kad Akaun</title>
+<style>
+body{margin:0;background:#0f1420;color:#e8ecf4;font-family:system-ui,-apple-system,sans-serif;display:flex;justify-content:center;padding:16px}
+.c{width:100%;max-width:420px;background:#171e2e;border-radius:16px;padding:20px;box-shadow:0 4px 24px #0006}
+h1{font-size:13px;margin:0 0 4px;letter-spacing:.18em;color:#8fa3c8}
+.u{font-size:22px;font-weight:700;word-break:break-all}
+.b{display:inline-block;padding:3px 10px;border-radius:99px;font-size:12px;font-weight:700;margin:8px 0}
+.ok{background:#12351f;color:#5be08a}.wn{background:#3a2e10;color:#ffc857}.bd{background:#3b1519;color:#ff6b78}.tg{background:#142a44;color:#6db8ff}
+.n{font-size:56px;font-weight:800;line-height:1;margin:10px 0 0}
+.l{color:#8fa3c8;font-size:13px;margin-bottom:12px}
+.r{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #243049;font-size:14px}
+.bar{height:8px;background:#243049;border-radius:6px;overflow:hidden;margin-bottom:6px}.bar i{display:block;height:100%;background:#5b9dff}
+.nt{background:#3a2e10;color:#ffc857;border-radius:10px;padding:10px 12px;font-size:13px;margin:0 0 12px}
+a.w{display:block;text-align:center;background:#25d366;color:#062b14;font-weight:700;padding:12px;border-radius:12px;text-decoration:none;margin-top:14px}
+.f{color:#5f6f8f;font-size:11px;text-align:center;margin-top:16px}
+</style></head><body><div class="c">
+<h1>KANCIL ECEM</h1>
+${notis}
+<div class="u">${ue}</div>
+<span class="b ${cls}">${st}</span>
+<div class="n">${big}</div><div class="l">${bigl}</div>
+<div class="r"><span>Jenis</span><span>${t}</span></div>
+<div class="r"><span>Tamat</span><span>${tamat}</span></div>
+<div class="r"><span>Had peranti</span><span>${iplim}</span></div>
+${qrow}
+${wabtn}
+<div class="f">Dikemaskini ${upd}<br>Developer by kancil ecem</div>
+</div></body></html>
+EOF
+    return 0
+}
+kad_one() {   # JENIS USER TARIKH -> tulis satu kad
+    local tok f
+    mkdir -p "$KAD_DIR" 2>/dev/null || return 1
+    tok=$(kad_token "$1" "$2"); f="$KAD_DIR/$tok.html"
+    kad_page "$1" "$2" "$3" > "$f.tmp" && mv -f "$f.tmp" "$f" && chmod 644 "$f" 2>/dev/null
+}
+kad_gen() {   # tulis semua kad, buang kad akaun yang dah tiada. Jumlah di KAD_N
+    local t u x tok keep f
+    mkdir -p "$KAD_DIR" 2>/dev/null || return 1
+    KAD_S=$(kad_secret)
+    keep=$(mktemp) || return 1
+    KAD_N=0
+    # index.html kosong supaya nginx (autoindex on) tak senaraikan kad
+    printf '%s\n' '<!DOCTYPE html><meta charset="utf-8"><meta name="robots" content="noindex"><title>Kancil Ecem</title>' > "$KAD_DIR/index.html"
+    chmod 644 "$KAD_DIR/index.html" 2>/dev/null; chmod 755 "$KAD_DIR" 2>/dev/null
+    echo "index.html" >> "$keep"
+    while IFS='|' read -r t u x; do
+        [ -z "$u" ] && continue
+        [[ "$u" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+        tok=$(kad_token "$t" "$u")
+        kad_page "$t" "$u" "$x" > "$KAD_DIR/$tok.html.tmp" && mv -f "$KAD_DIR/$tok.html.tmp" "$KAD_DIR/$tok.html" && chmod 644 "$KAD_DIR/$tok.html" 2>/dev/null
+        echo "$tok.html" >> "$keep"
+        KAD_N=$((KAD_N+1))
+    done < <(kn_rows)
+    for f in "$KAD_DIR"/*.html "$KAD_DIR"/*.tmp; do
+        [ -e "$f" ] || continue
+        grep -qxF "${f##*/}" "$keep" || rm -f "$f"
+    done
+    rm -f "$keep"
+    unset KAD_S
+    return 0
+}
+kad_count() { ls -1 "$KAD_DIR"/*.html 2>/dev/null | grep -vc '/index\.html$'; }
+kad_on()  { printf '%s\n' '*/30 * * * * root /usr/bin/m-tools kad >/dev/null 2>&1' > "$KAD_CRON" 2>/dev/null && chmod 644 "$KAD_CRON"; }
+kad_off() { rm -f "$KAD_CRON"; }
+kad_wa_list() {   # hantar senarai WhatsApp ingatan ke Telegram. 0 = dihantar, 1 = tiada akaun, 2 = tiada token
+    local t u x d n ph url txt msg i=0 batch="" nophone="" cnt=0
+    [ -n "$CHATID" ] && [ -n "$KEY" ] || return 2
+    kad_secret >/dev/null
+    while IFS='|' read -r t u x; do
+        [ -z "$u" ] && continue
+        d=$(kn_days "$x")
+        { [ "$d" -ge -3 ] && [ "$d" -le 3 ]; } || continue
+        cnt=$((cnt+1))
+        n=$(kn_nota "$u")
+        ph=$(kn_phone "$n") || { nophone+="$u "; continue; }
+        kad_one "$t" "$u" "$x"
+        url=$(kad_url "$t" "$u")
+        txt="Salam. Akaun $t $u $(kn_dtext "$d") (tarikh tamat $x). Semak baki di $url . Nak sambung? Balas mesej ni ya."
+        batch+="$(printf '%s. <a href="https://wa.me/%s?text=%s">%s</a> (%s)' "$((i+1))" "$ph" "$(kn_urlenc "$txt")" "$(kn_esc "$u")" "$(kn_dtext "$d")")"$'\n'
+        i=$((i+1))
+        if [ $((i % 10)) -eq 0 ]; then
+            kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>WA INGATAN</b> (tekan nama, WhatsApp terbuka siap mesej)" "━━━━━━━━━━━━━━━━" "$batch")"
+            batch=""
+        fi
+    done < <(kn_rows)
+    [ "$cnt" -eq 0 ] && return 1
+    if [ -n "$batch" ] || [ -n "$nophone" ]; then
+        msg=$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>WA INGATAN</b> (tekan nama, WhatsApp terbuka siap mesej)" "━━━━━━━━━━━━━━━━")
+        [ -n "$batch" ] && msg+=$'\n'"$batch"
+        [ -n "$nophone" ] && msg+=$'\n'"Tiada no. telefon dalam nota: $(kn_esc "$nophone")"
+        kn_send "$msg"
+    fi
+    KAD_WA_N=$i; KAD_WA_NO=$(printf '%s' "$nophone" | wc -w)
+    return 0
+}
+t_kad() {
+    local p st n wa yn url code nt nd
+    while true; do
+        [ -f "$KAD_CRON" ] && st="${GR}ON${NC}" || st="${RD}OFF${NC}"
+        n=$(kad_count); wa=$(kad_wa)
+        clear; echo ""
+        kn_top; kn_title "KAD BAKI PELANGGAN"; kn_mid
+        printf '%b│%b Auto    : %b (jana tiap 30 minit)\n' "$COLOR1" "$NC" "$st"
+        printf '%b│%b Kad     : %s\n' "$COLOR1" "$NC" "${n:-0}"
+        printf '%b│%b WhatsApp: %s\n' "$COLOR1" "$NC" "${wa:-belum ditetapkan}"
+        printf '%b│%b Notis   : %s\n' "$COLOR1" "$NC" "$(umum_get >/dev/null && echo "ada (papar di semua kad)" || echo tiada)"
+        printf '%b│%b Pelanggan buka pautan sendiri, tak payah tanya\n' "$COLOR1" "$NC"
+        printf '%b│%b tamat / baki hari / kuota.\n' "$COLOR1" "$NC"
+        kn_mid
+        kn_item1 "01" "HIDUP / MATI (jana auto)"
+        kn_item1 "02" "PAUTAN SATU AKAUN"
+        kn_item1 "03" "JANA SEKARANG"
+        kn_item1 "04" "NO. WHATSAPP PENJUAL"
+        kn_item1 "05" "WA INGATAN (hampir tamat > Telegram)"
+        kn_item1 "06" "PADAM SEMUA KAD"
+        kn_item1 "07" "TUKAR RAHSIA (pautan lama mati)"
+        kn_item1 "08" "NOTIS UMUM (papar di semua kad)"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if [ -f "$KAD_CRON" ]; then kad_off; echo -e " ${YL}Jana auto dimatikan. Kad sedia ada kekal.${NC}"
+                elif kad_on; then kad_gen; echo -e " ${GR}Dihidupkan. ${KAD_N:-0} kad dijana.${NC}"
+                else echo -e " ${RD}Gagal hidupkan.${NC}"; fi
+                sleep 2 ;;
+            2|02)
+                if ! kn_pick; then sleep 2; continue; fi
+                kad_one "$KN_PJ" "$KN_PU" "$KN_PX" || { echo -e " ${RD}Gagal tulis kad (folder ${KAD_DIR}).${NC}"; sleep 2; continue; }
+                url=$(kad_url "$KN_PJ" "$KN_PU")
+                clear; echo ""
+                kn_top; kn_title "PAUTAN PELANGGAN"; kn_mid
+                kn_row "Jenis" "$KN_PJ"; kn_row "User" "$KN_PU"; kn_row "Tamat" "$KN_PX"
+                kn_mid; kn_link "Salin pautan ni untuk pelanggan:" "$url"
+                code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${KAD_PORT}/baki/$(kad_token "$KN_PJ" "$KN_PU").html" 2>/dev/null)
+                if [ "$code" = "200" ]; then printf '%b│%b %bPautan boleh dibuka (nginx OK)%b\n' "$COLOR1" "$NC" "$GR" "$NC"
+                else printf '%b│%b %bUji pautan: kod %s. Semak nginx port %s%b\n' "$COLOR1" "$NC" "$YL" "${code:-tiada}" "$KAD_PORT" "$NC"; fi
+                kn_foot
+                if [ -n "$CHATID" ] && [ -n "$KEY" ]; then
+                    read -rp " Hantar ke Telegram? (y/n): " yn
+                    if [ "$yn" = y ] || [ "$yn" = Y ]; then
+                        kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>Kad baki</b> $(kn_esc "$KN_PJ") <code>$(kn_esc "$KN_PU")</code>" "$url")"
+                        echo -e " ${GR}Dihantar.${NC}"; sleep 1
+                    fi
+                fi
+                kn_pause ;;
+            3|03)
+                kad_gen && echo -e " ${GR}${KAD_N} kad dijana.${NC}" || echo -e " ${RD}Gagal. Folder ${KAD_DIR} tak boleh ditulis.${NC}"
+                sleep 2 ;;
+            4|04)
+                echo " Nombor WhatsApp penjual (cth 60123456789). Pelanggan nampak butang"
+                echo " 'Sambung / tanya di WhatsApp' di kad. Kosong = buang butang."
+                read -rp " Nombor : " p
+                if [ -z "$p" ]; then rm -f "$KAD_HUBUNG"; echo -e " ${YL}Butang dibuang.${NC}"
+                else
+                    p=$(kn_phone "$p") || { echo -e " ${RD}Nombor tak sah.${NC}"; sleep 2; continue; }
+                    printf '%s\n' "$p" > "$KAD_HUBUNG"; echo -e " ${GR}Disimpan: $p${NC}"
+                fi
+                kad_gen >/dev/null 2>&1
+                sleep 2 ;;
+            5|05)
+                kad_wa_list; case $? in
+                    0) echo -e " ${GR}Dihantar: ${KAD_WA_N} pelanggan ada WhatsApp, ${KAD_WA_NO} tiada no. telefon dalam nota.${NC}" ;;
+                    1) echo -e " ${YL}Tiada akaun tamat dalam 3 hari (atau dah tamat 3 hari lalu).${NC}" ;;
+                    *) echo -e " ${RD}Token/ID Telegram belum ditetapkan (menu > 10 > 06).${NC}" ;;
+                esac
+                sleep 3 ;;
+            6|06)
+                read -rp " Padam semua kad dan matikan jana auto? (y/n): " yn
+                [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                kad_off; rm -rf "${KAD_DIR:?}"; echo -e " ${GR}Semua kad dipadam. Pautan lama tak berfungsi.${NC}"; sleep 2 ;;
+            7|07)
+                read -rp " Tukar rahsia? Semua pautan lama MATI, pelanggan perlu pautan baru. (y/n): " yn
+                [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                rm -f "$KAD_SECRET"; kad_gen && echo -e " ${GR}Rahsia baru. ${KAD_N} kad dijana semula (pautan baru).${NC}"; sleep 2 ;;
+            8|08)
+                read -rp " Notis untuk semua pelanggan (kosong = padam notis): " nt
+                nt=$(printf '%s' "$nt" | tr -d '\000-\037' | cut -c1-160)
+                if [ -z "$nt" ]; then rm -f "$UMUM_F"; echo -e " ${YL}Notis dipadam.${NC}"
+                else
+                    read -rp " Papar berapa hari? (0 = sampai dipadam): " nd
+                    [[ "$nd" =~ ^[0-9]{1,3}$ ]] || nd=0
+                    if umum_set "$nt" "$nd"; then echo -e " ${GR}Notis disimpan.${NC}"; else echo -e " ${RD}Gagal simpan.${NC}"; fi
+                fi
+                [ "$(kad_count)" -gt 0 ] && kad_gen
+                sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 19) TANGGUH AKAUN ----------
+# Jeda akaun tanpa hilang baki hari. SSH: kunci kata laluan. Xray: kelayakan ditukar rawak, asal disimpan.
+# Semasa jeda tarikh tamat jadi 2099-12-31 supaya tak dipadam xp.sh. Sambung semula: tamat = hari ini + baki.
+tg_has() { [ -f "$TG_LIST" ] && awk -F'\t' -v t="$1" -v u="$2" '$1==t && $2==u {f=1} END{exit !f}' "$TG_LIST"; }
+tg_get() { [ -f "$TG_LIST" ] && awk -F'\t' -v t="$1" -v u="$2" -v n="$3" '$1==t && $2==u {print $n; exit}' "$TG_LIST"; }
+tg_count() { if [ -f "$TG_LIST" ]; then awk 'NF{n++} END{print n+0}' "$TG_LIST"; else echo 0; fi; }
+tg_drop() {   # JENIS USER -> buang rekod
+    local tmp
+    [ -f "$TG_LIST" ] || return 0
+    tmp=$(mktemp) || return 1
+    awk -F'\t' -v t="$1" -v u="$2" '!($1==t && $2==u)' "$TG_LIST" > "$tmp"
+    cat "$tmp" > "$TG_LIST"; rm -f "$tmp"
+}
+tg_clean() {   # buang rekod akaun yang dah dipadam
+    local t u rest rows
+    [ -f "$TG_LIST" ] || return 0
+    rows=$(kn_rows)
+    while IFS=$'\t' read -r t u rest; do
+        [ -z "$u" ] && continue
+        printf '%s\n' "$rows" | awk -F'|' -v t="$t" -v u="$u" '$1==t && $2==u {f=1} END{exit !f}' || { tg_drop "$t" "$u"; rm -f "$TG_DIR/cred/${t}_${u}"; }
+    done < <(cat "$TG_LIST")
+}
+tg_pre() { case "$1" in VMESS) echo vm;; VLESS) echo vl;; TROJAN) echo tr;; *) return 1;; esac; }
+# pulang: 0 ok | 1 penanda tak jumpa / gagal | 4 ujian xray gagal (config dipulihkan) | 5 xray tak hidup (dipulihkan)
+tg_xray_swap() {   # MOD(pause|resume) JENIS USER TARIKH_BARU
+    local mod="$1" t="$2" u="$3" nd="$4" pre cf tmp bk nc o
+    pre=$(tg_pre "$t") || return 1
+    mkdir -p "$TG_DIR/cred" "$TG_DIR/bak" 2>/dev/null || return 1
+    cf="$TG_DIR/cred/${t}_${u}"
+    tmp=$(mktemp) || return 1
+    if [ "$mod" = pause ]; then
+        nc=$(cat /proc/sys/kernel/random/uuid 2>/dev/null)
+        [ -n "$nc" ] || { rm -f "$tmp"; return 1; }
+        : > "$cf"
+        awk -v pre="$pre" -v u="$u" -v nd="$nd" -v nc="$nc" -v cf="$cf" '
+            flag != "" {
+                print flag "\t" $0 >> cf
+                s = $0
+                if (match(s, /"id": "[^"]*"/)) { s = substr(s, 1, RSTART-1) "\"id\": \"" nc "\"" substr(s, RSTART+RLENGTH) }
+                else if (match(s, /"password": "[^"]*"/)) { s = substr(s, 1, RSTART-1) "\"password\": \"" nc "\"" substr(s, RSTART+RLENGTH) }
+                print s; flag = ""; next
+            }
+            ($1 == "#" pre || $1 == "#" pre "g") && $2 == u { flag = $1; $3 = nd; print; next }
+            { print }
+        ' "$XRAY_CFG" > "$tmp"
+    else
+        [ -s "$cf" ] || { rm -f "$tmp"; return 1; }
+        awk -v pre="$pre" -v u="$u" -v nd="$nd" -v cf="$cf" '
+            BEGIN { while ((getline l < cf) > 0) { i = index(l, "\t"); if (i > 0) orig[substr(l, 1, i-1)] = substr(l, i+1) } }
+            flag != "" { if (flag in orig) print orig[flag]; else print $0; flag = ""; next }
+            ($1 == "#" pre || $1 == "#" pre "g") && $2 == u { if ($1 in orig) flag = $1; $3 = nd; print; next }
+            { print }
+        ' "$XRAY_CFG" > "$tmp"
+    fi
+    if [ ! -s "$tmp" ] || { [ "$mod" = pause ] && [ ! -s "$cf" ]; }; then
+        rm -f "$tmp"; [ "$mod" = pause ] && rm -f "$cf"; return 1
+    fi
+    bk="$TG_DIR/bak/config.$(date +%Y%m%d-%H%M%S).$$"
+    cp -a "$XRAY_CFG" "$bk" || { rm -f "$tmp"; return 1; }
+    cat "$tmp" > "$XRAY_CFG"; rm -f "$tmp"
+    if ! bulk_xtest; then
+        cat "$bk" > "$XRAY_CFG"; [ "$mod" = pause ] && rm -f "$cf"; return 4
+    fi
+    ls -1t "$TG_DIR/bak" 2>/dev/null | tail -n +6 | while read -r o; do rm -f "$TG_DIR/bak/$o"; done
+    systemctl restart xray >/dev/null 2>&1
+    sleep 1
+    if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet xray 2>/dev/null; then
+        cat "$bk" > "$XRAY_CFG"; systemctl restart xray >/dev/null 2>&1
+        [ "$mod" = pause ] && rm -f "$cf"
+        return 5
+    fi
+    return 0
+}
+# pulang: 0 ok | 1 gagal / tak jumpa | 2 baki kurang 1 hari atau dah tamat | 3 dah ditangguh | 4,5 xray gagal
+tg_pause() {   # JENIS USER [TARIKH_SAMBUNG_AUTO]
+    local t="$1" u="$2" auto="${3:--}" exp d ue rc
+    [[ "$u" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    tg_has "$t" "$u" && return 3
+    exp=$(kn_rows | awk -F'|' -v t="$t" -v u="$u" '$1==t && $2==u {print $3; exit}')
+    kn_isdate "$exp" || return 1
+    d=$(kn_days "$exp")
+    [ "$d" -ge 1 ] 2>/dev/null || return 2
+    ue=${u//./\\.}
+    case "$t" in
+        SSH)
+            id "$u" >/dev/null 2>&1 || return 1
+            [ "$(id -u "$u" 2>/dev/null)" -gt 0 ] 2>/dev/null || return 1
+            usermod -L "$u" 2>/dev/null || return 1
+            usermod -e "$TG_FAR" "$u" 2>/dev/null
+            sed -i -E "s/^(### ${ue}) ${exp}( |\$)/\1 ${TG_FAR}\2/" "$SSH_LIST"
+            pkill -KILL -u "$u" 2>/dev/null
+            ;;
+        VMESS|VLESS|TROJAN)
+            tg_xray_swap pause "$t" "$u" "$TG_FAR"; rc=$?
+            [ "$rc" -eq 0 ] || return "$rc"
+            ;;
+        *) return 1 ;;
+    esac
+    mkdir -p "$TG_DIR" 2>/dev/null
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$u" "$d" "$exp" "$(date +%F)" "$auto" >> "$TG_LIST"
+    return 0
+}
+# pulang: 0 ok (TG_NEW = tarikh tamat baru) | 1 gagal / tak jumpa | 4,5 xray gagal
+tg_resume() {   # JENIS USER
+    local t="$1" u="$2" d nd ue rc
+    tg_has "$t" "$u" || return 1
+    d=$(tg_get "$t" "$u" 3); [[ "$d" =~ ^[0-9]+$ ]] || d=1
+    nd=$(date -d "+${d} days" +%F)
+    ue=${u//./\\.}
+    case "$t" in
+        SSH)
+            id "$u" >/dev/null 2>&1 || return 1
+            usermod -U "$u" 2>/dev/null || return 1
+            usermod -e "$nd" "$u" 2>/dev/null
+            sed -i -E "s/^(### ${ue}) ${TG_FAR}( |\$)/\1 ${nd}\2/" "$SSH_LIST"
+            ;;
+        VMESS|VLESS|TROJAN)
+            tg_xray_swap resume "$t" "$u" "$nd"; rc=$?
+            [ "$rc" -eq 0 ] || return "$rc"
+            rm -f "$TG_DIR/cred/${t}_${u}"
+            ;;
+        *) return 1 ;;
+    esac
+    tg_drop "$t" "$u"
+    TG_NEW="$nd"
+    return 0
+}
+tg_msg() {   # kod pulangan -> teks
+    case "$1" in
+        0) echo "Berjaya." ;;
+        2) echo "Baki kurang 1 hari atau dah tamat, tak perlu tangguh." ;;
+        3) echo "Akaun tu dah ditangguh." ;;
+        4) echo "Ujian config Xray gagal. Config dipulihkan, tiada perubahan." ;;
+        5) echo "Xray tak hidup selepas ubah. Config dipulihkan." ;;
+        *) echo "Gagal (akaun tak jumpa atau tak boleh diubah)." ;;
+    esac
+}
+tg_auto() {   # cron: sambung semula akaun yang tarikh sambung auto dah sampai
+    local t u d x tg auto today
+    export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin"
+    tg_clean
+    [ -f "$TG_LIST" ] || return 0
+    today=$(date +%F)
+    while IFS=$'\t' read -r t u d x tg auto; do
+        [ -z "$u" ] && continue
+        kn_isdate "$auto" || continue
+        [[ "$auto" > "$today" ]] && continue
+        if tg_resume "$t" "$u"; then
+            [ -n "$CHATID" ] && [ -n "$KEY" ] && kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>Akaun disambung semula (auto)</b>" "━━━━━━━━━━━━━━━━" "User     : <code>$(kn_esc "$u")</code> ($t)" "Tamat    : $TG_NEW" "Baki     : ${d} hari")"
+        fi
+    done < <(cat "$TG_LIST")
+}
+tg_cron_on() { printf '%s\n' 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' '5 0 * * * root /usr/bin/m-tools tangguh >/dev/null 2>&1' > "$TG_CRON" 2>/dev/null && chmod 644 "$TG_CRON"; }
+t_tangguh() {
+    local p n i t u d x tg auto yn rc lst
+    while true; do
+        tg_clean
+        n=$(tg_count)
+        clear; echo ""
+        kn_top; kn_title "TANGGUH AKAUN"; kn_mid
+        printf '%b│%b Ditangguh : %s akaun\n' "$COLOR1" "$NC" "$n"
+        printf '%b│%b Akaun dijeda, baki hari disimpan. Bila\n' "$COLOR1" "$NC"
+        printf '%b│%b disambung, tamat = hari ini + baki.\n' "$COLOR1" "$NC"
+        kn_mid
+        kn_item1 "01" "TANGGUH SATU AKAUN"
+        kn_item1 "02" "SAMBUNG SEMULA"
+        kn_item1 "03" "SENARAI DITANGGUH"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if ! kn_pick; then sleep 2; continue; fi
+                d=$(kn_days "$KN_PX")
+                if tg_has "$KN_PJ" "$KN_PU"; then echo -e " ${YL}Akaun tu dah ditangguh.${NC}"; sleep 2; continue; fi
+                if [ "$d" -lt 1 ] 2>/dev/null; then echo -e " ${RD}Baki kurang 1 hari atau dah tamat.${NC}"; sleep 2; continue; fi
+                echo " $KN_PJ $KN_PU : tamat $KN_PX (baki $d hari)"
+                read -rp " Sambung auto pada tarikh (YYYY-MM-DD, kosong = manual): " auto
+                if [ -n "$auto" ]; then
+                    if ! kn_isdate "$auto" || [[ ! "$auto" > "$(date +%F)" ]]; then echo -e " ${RD}Tarikh tak sah atau bukan masa depan.${NC}"; sleep 2; continue; fi
+                fi
+                read -rp " Tangguh $KN_PU sekarang? Sambungan pelanggan putus. (y/n): " yn
+                [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                tg_pause "$KN_PJ" "$KN_PU" "${auto:--}"; rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    [ -n "$auto" ] && tg_cron_on
+                    echo -e " ${GR}Ditangguh. Baki $d hari disimpan.${NC}"
+                    [ -n "$auto" ] && echo -e " Sambung auto : $auto (semak setiap tengah malam)"
+                    [ -n "$CHATID" ] && [ -n "$KEY" ] && kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>Akaun ditangguh</b>" "━━━━━━━━━━━━━━━━" "User  : <code>$(kn_esc "$KN_PU")</code> ($KN_PJ)" "Baki  : $d hari disimpan" "Auto  : $(kn_esc "${auto:-manual}")")"
+                else echo -e " ${RD}$(tg_msg "$rc")${NC}"; fi
+                sleep 3 ;;
+            2|02)
+                n=$(tg_count)
+                if [ "$n" -eq 0 ]; then echo -e " ${YL}Tiada akaun ditangguh.${NC}"; sleep 2; continue; fi
+                i=0
+                while IFS=$'\t' read -r t u d x tg auto; do
+                    [ -z "$u" ] && continue
+                    i=$((i+1)); printf ' %d) %-7s %-14.14s baki %s hari\n' "$i" "$t" "$u" "$d"
+                done < <(cat "$TG_LIST")
+                read -rp " Pilih nombor: " i
+                if ! [[ "$i" =~ ^[1-9][0-9]*$ ]] || [ "$i" -gt "$n" ]; then echo -e " ${RD}Pilihan tak sah.${NC}"; sleep 2; continue; fi
+                IFS=$'\t' read -r t u d x tg auto <<< "$(sed -n "${i}p" "$TG_LIST")"
+                tg_resume "$t" "$u"; rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    echo -e " ${GR}Disambung. Tamat baru: $TG_NEW (baki $d hari).${NC}"
+                    [ -n "$CHATID" ] && [ -n "$KEY" ] && kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>Akaun disambung semula</b>" "━━━━━━━━━━━━━━━━" "User   : <code>$(kn_esc "$u")</code> ($t)" "Tamat  : $TG_NEW")"
+                else echo -e " ${RD}$(tg_msg "$rc")${NC}"; fi
+                sleep 3 ;;
+            3|03)
+                clear; echo ""
+                kn_top; kn_title "SENARAI DITANGGUH"; kn_mid
+                if [ "$(tg_count)" -eq 0 ]; then printf '%b│%b Tiada\n' "$COLOR1" "$NC"; else
+                    while IFS=$'\t' read -r t u d x tg auto; do
+                        [ -z "$u" ] && continue
+                        printf '%b│%b %-6s %-12.12s baki %s hari\n' "$COLOR1" "$NC" "$t" "$u" "$d"
+                        printf '%b│%b   %bsejak %s, auto: %s%b\n' "$COLOR1" "$NC" "$COLOR1" "$tg" "$auto" "$NC"
+                    done < <(cat "$TG_LIST")
+                fi
+                kn_foot; kn_pause ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 20) JAM SENYAP ----------
+# Peta pengguna unik mengikut jam (dari log akses Xray, atau rekod jam-demi-jam kalau dihidupkan),
+# cari jam paling lengang, alih jadual backup / bersih / reboot ke jam tu supaya pelanggan tak terganggu.
+senyap_h() {   # jam pilihan (0-23) atau kosong
+    local h
+    h=$(head -n1 "$SENYAP_F" 2>/dev/null | tr -cd '0-9')
+    if [ -n "$h" ] && [ "${#h}" -le 2 ] && [ "$((10#$h))" -le 23 ]; then echo $((10#$h)); fi
+}
+senyap_when() {   # JENIS JAM_ASAL MINIT_ASAL -> "MINIT JAM" (cron)
+    local h
+    h=$(senyap_h)
+    if [ -n "$h" ]; then
+        case "$1" in backup) echo "10 $h" ;; bersih) echo "25 $h" ;; reboot) echo "40 $h" ;; *) echo "$3 $2" ;; esac
+    else
+        echo "$3 $2"
+    fi
+}
+senyap_hm() {   # JENIS JAM_ASAL MINIT_ASAL -> HH:MM
+    local w
+    w=$(senyap_when "$1" "$2" "$3")
+    printf '%02d:%02d' "$((10#${w#* }))" "$((10#${w% *}))"
+}
+senyap_rekod() {   # cron tiap jam: simpan bilangan pengguna unik jam lepas
+    local key stamp n tmp
+    [ -f "$XLOG" ] || return 0
+    key=$(date -d '1 hour ago' '+%Y/%m/%d %H')
+    stamp=$(date -d '1 hour ago' '+%Y-%m-%d %H')
+    mkdir -p "$KDIR" 2>/dev/null
+    grep -q "^$stamp " "$SENYAP_LOG" 2>/dev/null && return 0
+    n=$(tail -n 200000 "$XLOG" 2>/dev/null | awk -v key="$key" '
+        / accepted / && /email: / { if (substr($0, 1, 13) != key) next; u = $0; sub(/.*email: /, "", u); sub(/[ \t].*$/, "", u); if (u != "") s[u] = 1 }
+        END { n = 0; for (k in s) n++; print n }')
+    printf '%s %s\n' "$stamp" "${n:-0}" >> "$SENYAP_LOG"
+    tmp=$(mktemp) && tail -n 720 "$SENYAP_LOG" > "$tmp" && cat "$tmp" > "$SENYAP_LOG"; rm -f "$tmp"
+}
+# Isi SEN_AVG[0..23] (purata, 1 perpuluhan), SEN_SRC (rekod|log|tiada), SEN_N (bilangan sampel), SEN_OK (1 = cukup data), SEN_BEST (jam)
+senyap_stat() {
+    local h line lines full best bestv bd v dist o
+    SEN_SRC="tiada"; SEN_N=0; SEN_OK=0; SEN_BEST=""
+    for h in $(seq 0 23); do SEN_AVG[$h]="0.0"; done
+    lines=$(awk 'NF>=3' "$SENYAP_LOG" 2>/dev/null | wc -l)
+    lines=${lines:-0}
+    if [ "$lines" -ge 48 ]; then
+        SEN_SRC="rekod"; SEN_N=$lines; SEN_OK=1
+    elif [ -s "$XLOG" ]; then
+        local out
+        out=$(tail -n 200000 "$XLOG" 2>/dev/null | awk '
+            function dn(y, m, d,   era, yoe, doy, doe) {
+                if (m <= 2) y--
+                era = int(y / 400); yoe = y - era * 400
+                doy = int((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + d - 1
+                doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+                return era * 146097 + doe - 719468
+            }
+            / accepted / && /email: / {
+                u = $0; sub(/.*email: /, "", u); sub(/[ \t].*$/, "", u); if (u == "") next
+                if (split($1, p, "/") != 3) next
+                s = dn(p[1] + 0, p[2] + 0, p[3] + 0) * 24 + substr($2, 1, 2) + 0
+                k = s SUBSEP u
+                if (!(k in seen)) { seen[k] = 1; c[s]++ }
+                if (mn == "" || s < mn) mn = s
+                if (mx == "" || s > mx) mx = s
+            }
+            END {
+                if (mn == "") exit
+                lo = mn + 1; hi = mx - 1; full = hi - lo + 1
+                if (full < 0) full = 0
+                if (hi < lo) { lo = mn; hi = mx }
+                print "S|" full
+                for (s = lo; s <= hi; s++) { hh = s % 24; tot[hh] += c[s]; cnt[hh]++ }
+                for (h = 0; h < 24; h++) printf "H|%d|%.1f\n", h, (cnt[h] ? tot[h] / cnt[h] : 0)
+            }')
+        if [ -n "$out" ]; then
+            SEN_SRC="log"
+            line=$(printf '%s\n' "$out" | grep '^S|' | head -n1)
+            IFS='|' read -r o full <<< "$line"
+            full=${full:-0}
+            SEN_N=$(( full / 24 ))
+            while IFS='|' read -r o h v; do SEN_AVG[$h]="$v"; done < <(printf '%s\n' "$out" | grep '^H|')
+            [ "$full" -ge 24 ] && SEN_OK=1
+        fi
+    fi
+    if [ "$SEN_SRC" = "tiada" ] && [ "$lines" -ge 1 ]; then SEN_SRC="rekod"; SEN_N=$lines; fi
+    if [ "$SEN_SRC" = "rekod" ]; then
+        while IFS='|' read -r h v; do SEN_AVG[$((10#$h))]="$v"; done < <(awk '{ h = $2 + 0; s[h] += $3; c[h]++ } END { for (h = 0; h < 24; h++) printf "%d|%.1f\n", h, (c[h] ? s[h] / c[h] : 0) }' "$SENYAP_LOG")
+    fi
+    if [ "$SEN_SRC" != "tiada" ]; then
+        bestv=999999; best=""; bd=99
+        for h in $(seq 0 23); do
+            v=${SEN_AVG[$h]/./}; v=$((10#${v:-0}))
+            dist=$(( h > 4 ? h - 4 : 4 - h )); [ "$dist" -gt 12 ] && dist=$((24 - dist))
+            if [ "$v" -lt "$bestv" ] || { [ "$v" -eq "$bestv" ] && [ "$dist" -lt "$bd" ]; }; then bestv=$v; best=$h; bd=$dist; fi
+        done
+        SEN_BEST=$best
+    fi
+}
+senyap_apply() {   # JAM -> tulis tetapan dan alih jadual yang sedang hidup
+    local h="$1" pair f k m
+    [[ "$h" =~ ^([01]?[0-9]|2[0-3])$ ]] || return 1
+    h=$((10#$h))
+    mkdir -p "$KDIR" 2>/dev/null
+    printf '%s\n' "$h" > "$SENYAP_F" || return 1
+    for pair in "$BK_CRON:backup" "$BERSIH_CRON:bersih" "$REBOOT_CRON:reboot"; do
+        f=${pair%%:*}; k=${pair##*:}
+        [ -f "$f" ] || continue
+        m=$(senyap_when "$k" 0 0); m=${m% *}
+        sed -i -E "s/^[0-9]+ [0-9]+ /${m} ${h} /" "$f"
+    done
+    return 0
+}
+senyap_reset() {   # balik ke jadual asal
+    rm -f "$SENYAP_F"
+    [ -f "$BK_CRON" ] && sed -i -E 's/^[0-9]+ [0-9]+ /30 3 /' "$BK_CRON"
+    [ -f "$BERSIH_CRON" ] && sed -i -E 's/^[0-9]+ [0-9]+ /40 3 /' "$BERSIH_CRON"
+    [ -f "$REBOOT_CRON" ] && sed -i -E 's/^[0-9]+ [0-9]+ /30 4 /' "$REBOOT_CRON"
+    return 0
+}
+senyap_on()  { printf '%s\n' '3 * * * * root /usr/bin/m-tools senyap >/dev/null 2>&1' > "$SENYAP_CRON" 2>/dev/null && chmod 644 "$SENYAP_CRON"; }
+senyap_off() { rm -f "$SENYAP_CRON"; }
+t_senyap() {
+    local p st h v mx n j bar mark cur
+    while true; do
+        senyap_stat
+        [ -f "$SENYAP_CRON" ] && st="${GR}ON${NC}" || st="${RD}OFF${NC}"
+        cur=$(senyap_h)
+        mx=0
+        for h in $(seq 0 23); do v=${SEN_AVG[$h]/./}; v=$((10#${v:-0})); [ "$v" -gt "$mx" ] && mx=$v; done
+        clear; echo ""
+        kn_top; kn_title "JAM SENYAP"; kn_mid
+        case "$SEN_SRC" in
+            rekod) printf '%b│%b Sumber : rekod %s jam\n' "$COLOR1" "$NC" "$SEN_N" ;;
+            log)   printf '%b│%b Sumber : log Xray (%s hari)\n' "$COLOR1" "$NC" "$SEN_N" ;;
+            *)     printf '%b│%b Sumber : belum ada data\n' "$COLOR1" "$NC" ;;
+        esac
+        printf '%b│%b Rekod   : %b (simpan tiap jam)\n' "$COLOR1" "$NC" "$st"
+        printf '%b│%b Pengguna unik purata ikut jam (waktu VPS)\n' "$COLOR1" "$NC"
+        kn_mid
+        if [ "$SEN_SRC" = "tiada" ]; then
+            printf '%b│%b Tiada log akses Xray. Hidupkan REKOD dan\n' "$COLOR1" "$NC"
+            printf '%b│%b cuba lagi esok.\n' "$COLOR1" "$NC"
+        else
+            for h in $(seq 0 23); do
+                v=${SEN_AVG[$h]/./}; v=$((10#${v:-0}))
+                n=0; [ "$mx" -gt 0 ] && n=$(( v * 16 / mx )); [ "$v" -gt 0 ] && [ "$n" -eq 0 ] && n=1
+                bar=""; for (( j=0; j<n; j++ )); do bar+="█"; done
+                mark=""
+                [ "$SEN_OK" = 1 ] && [ "$h" = "$SEN_BEST" ] && mark=" ${GR}< senyap${NC}"
+                [ "$v" -eq "$mx" ] && [ "$mx" -gt 0 ] && mark=" ${RD}< sibuk${NC}"
+                printf '%b│%b %02d %-16s %5s%b\n' "$COLOR1" "$NC" "$h" "$bar" "${SEN_AVG[$h]}" "$mark"
+            done
+        fi
+        kn_mid
+        if [ "$SEN_OK" = 1 ]; then printf '%b│%b Jam senyap cadangan : %b%02d:00%b\n' "$COLOR1" "$NC" "$GR" "$SEN_BEST" "$NC"
+        elif [ "$SEN_SRC" != "tiada" ]; then printf '%b│%b %bData belum cukup (perlu 24 jam log atau 48 jam rekod)%b\n' "$COLOR1" "$NC" "$YL" "$NC"; fi
+        if [ -n "$cur" ]; then printf '%b│%b Jadual dipakai     : %02d:xx\n' "$COLOR1" "$NC" "$cur"
+        else printf '%b│%b Jadual dipakai     : asal (03:30 / 03:40 / 04:30)\n' "$COLOR1" "$NC"; fi
+        kn_mid
+        kn_item1 "01" "PAKAI JAM SENYAP (backup, bersih, reboot)"
+        kn_item1 "02" "TETAP JAM SENDIRI (0-23)"
+        kn_item1 "03" "REKOD JAM HIDUP / MATI"
+        kn_item1 "04" "BALIK KE JADUAL ASAL"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if [ "$SEN_OK" != 1 ]; then echo -e " ${YL}Data belum cukup. Guna menu 02 kalau nak tetapkan sendiri.${NC}"; sleep 3; continue; fi
+                senyap_apply "$SEN_BEST" && echo -e " ${GR}Siap. Backup, bersih dan reboot (yang hidup) dialih ke jam $(printf '%02d' "$SEN_BEST").${NC}"
+                sleep 3 ;;
+            2|02)
+                read -rp " Jam (0-23): " p
+                if [[ "$p" =~ ^([01]?[0-9]|2[0-3])$ ]] && senyap_apply "$p"; then echo -e " ${GR}Jadual dialih ke jam $(printf '%02d' "$((10#$p))").${NC}"
+                else echo -e " ${RD}Nombor tak sah.${NC}"; fi
+                sleep 2 ;;
+            3|03)
+                if [ -f "$SENYAP_CRON" ]; then senyap_off; echo -e " ${YL}Rekod dimatikan.${NC}"
+                elif senyap_on; then echo -e " ${GR}Rekod dihidupkan (tiap jam).${NC}"
+                else echo -e " ${RD}Gagal hidupkan.${NC}"; fi
+                sleep 2 ;;
+            4|04) senyap_reset; echo -e " ${GR}Dikembalikan ke jadual asal.${NC}"; sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 21) AMARAN KUOTA ----------
+# Semak akaun Xray yang berhad kuota. Hantar ke Telegram bila capai 80%, 95% dan 100% (sekali setiap tahap).
+# Ada pautan WhatsApp siap mesej kalau nota pelanggan ada no. telefon.
+KUOTA_STATE="$KDIR/kuota.state"
+KUOTA_CRON="/etc/cron.d/kancil-kuota"
+kuota_level() { local p="${1:-0}"; if [ "$p" -ge 100 ]; then echo 100; elif [ "$p" -ge 95 ]; then echo 95; elif [ "$p" -ge 80 ]; then echo 80; else echo 0; fi; }
+kuota_scan() {   # JENIS|user|guna|had|peratus|tamat  (akaun Xray berhad sahaja, yang tak ditangguh)
+    local t u x lim used pct
+    while IFS='|' read -r t u x; do
+        [ -z "$u" ] && continue
+        [ "$t" = SSH ] && continue
+        tg_has "$t" "$u" && continue
+        lim=$(kad_limit "$t" "$u"); [ -n "$lim" ] || continue
+        used=$(kad_used "$t" "$u"); used=${used:-0}
+        pct=$(awk -v a="$used" -v b="$lim" 'BEGIN{printf "%d", a*100/b}')
+        printf '%s|%s|%s|%s|%s|%s\n' "$t" "$u" "$used" "$lim" "$pct" "$x"
+    done < <(kn_rows)
+}
+# pulang: 0 = hantar amaran | 1 = tiada amaran baru | 2 = tiada token Telegram. Bilangan amaran di KUOTA_N
+kuota_run() {
+    local t u used lim pct x lv last tmp i=0 batch="" nm ph tag txt url="" line
+    KUOTA_N=0
+    [ -n "$CHATID" ] && [ -n "$KEY" ] || return 2
+    mkdir -p "$KDIR" 2>/dev/null
+    tmp=$(mktemp) || return 1
+    [ -f "$KAD_CRON" ] && kad_secret >/dev/null
+    while IFS='|' read -r t u used lim pct x; do
+        lv=$(kuota_level "$pct")
+        last=$(awk -F'\t' -v t="$t" -v u="$u" '$1==t && $2==u {print $3; exit}' "$KUOTA_STATE" 2>/dev/null)
+        last=${last:-0}
+        printf '%s\t%s\t%s\n' "$t" "$u" "$lv" >> "$tmp"
+        [ "$lv" -gt "$last" ] || continue
+        i=$((i+1))
+        if [ "$lv" -ge 100 ]; then tag="HABIS"; else tag="${lv}%"; fi
+        nm=$(kn_nota "$u"); ph=$(kn_phone "$nm") || ph=""
+        line=$(printf '%s. <code>%s</code> %s %s (%s / %s) tamat %s' "$i" "$(kn_esc "$u")" "$t" "$tag" "$(kn_size "$used")" "$(kn_size "$lim")" "$x")
+        if [ -n "$ph" ]; then
+            url=""
+            if [ -f "$KAD_CRON" ]; then kad_one "$t" "$u" "$x" && url=" Semak baki di $(kad_url "$t" "$u") ."; fi
+            if [ "$lv" -ge 100 ]; then txt="Salam. Kuota akaun $t $u dah habis ($(kn_size "$used") / $(kn_size "$lim")).${url} Nak tambah kuota? Balas mesej ni ya."
+            else txt="Salam. Kuota akaun $t $u dah ${lv}% ($(kn_size "$used") / $(kn_size "$lim")).${url} Nak tambah kuota? Balas mesej ni ya."; fi
+            line+=$(printf ' <a href="https://wa.me/%s?text=%s">WA</a>' "$ph" "$(kn_urlenc "$txt")")
+        fi
+        batch+="$line"$'\n'
+        if [ $((i % 10)) -eq 0 ]; then
+            kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>AMARAN KUOTA</b> (tekan WA, mesej siap tersedia)" "━━━━━━━━━━━━━━━━" "$batch")"
+            batch=""
+        fi
+    done < <(kuota_scan)
+    cat "$tmp" > "$KUOTA_STATE"; rm -f "$tmp"
+    KUOTA_N=$i
+    [ "$i" -gt 0 ] || return 1
+    [ -n "$batch" ] && kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>AMARAN KUOTA</b> (tekan WA, mesej siap tersedia)" "━━━━━━━━━━━━━━━━" "$batch")"
+    return 0
+}
+kuota_on()  { printf '%s\n' 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' '*/30 * * * * root /usr/bin/m-tools kuota >/dev/null 2>&1' > "$KUOTA_CRON" 2>/dev/null && chmod 644 "$KUOTA_CRON"; }
+kuota_off() { rm -f "$KUOTA_CRON"; }
+t_kuota() {
+    local p st n t u used lim pct x bar j nb rc
+    while true; do
+        [ -f "$KUOTA_CRON" ] && st="${GR}ON${NC}" || st="${RD}OFF${NC}"
+        n=$(kuota_scan | awk -F'|' '$5+0>=80' | wc -l)
+        clear; echo ""
+        kn_top; kn_title "AMARAN KUOTA"; kn_mid
+        printf '%b│%b Auto  : %b (semak tiap 30 minit)\n' "$COLOR1" "$NC" "$st"
+        printf '%b│%b Tahap : 80%%, 95%%, 100%% (sekali setiap tahap)\n' "$COLOR1" "$NC"
+        printf '%b│%b Hampir habis sekarang : %s akaun\n' "$COLOR1" "$NC" "$n"
+        kn_mid
+        kn_item1 "01" "HIDUP / MATI (amaran auto)"
+        kn_item1 "02" "SEMAK & HANTAR SEKARANG"
+        kn_item1 "03" "SENARAI HAMPIR HABIS (80% ke atas)"
+        kn_item1 "04" "KOSONGKAN INGATAN (hantar semula)"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if [ -f "$KUOTA_CRON" ]; then kuota_off; echo -e " ${YL}Amaran auto dimatikan.${NC}"
+                elif kuota_on; then echo -e " ${GR}Amaran auto dihidupkan (tiap 30 minit).${NC}"
+                else echo -e " ${RD}Gagal hidupkan.${NC}"; fi
+                sleep 2 ;;
+            2|02)
+                kuota_run; rc=$?
+                case $rc in
+                    0) echo -e " ${GR}Dihantar: ${KUOTA_N} amaran baru ke Telegram.${NC}" ;;
+                    1) echo -e " ${YL}Tiada amaran baru (semua tahap dah dihantar).${NC}" ;;
+                    *) echo -e " ${RD}Telegram belum disetkan (/etc/per/id dan /etc/per/token).${NC}" ;;
+                esac
+                sleep 3 ;;
+            3|03)
+                clear; echo ""
+                kn_top; kn_title "HAMPIR HABIS"; kn_mid
+                if [ "$n" -eq 0 ]; then printf '%b│%b Tiada akaun 80%% ke atas\n' "$COLOR1" "$NC"; else
+                    while IFS='|' read -r t u used lim pct x; do
+                        nb=$(( pct > 100 ? 10 : pct / 10 )); bar=""
+                        for (( j=0; j<nb; j++ )); do bar+="█"; done
+                        printf '%b│%b %-6s %-12.12s %3s%%\n' "$COLOR1" "$NC" "$t" "$u" "$pct"
+                        printf '%b│%b   %-10s %s / %s\n' "$COLOR1" "$NC" "$bar" "$(kn_size "$used")" "$(kn_size "$lim")"
+                    done < <(kuota_scan | awk -F'|' '$5+0>=80' | sort -t'|' -k5,5nr)
+                fi
+                kn_bot; kn_pause ;;
+            4|04)
+                rm -f "$KUOTA_STATE"; echo -e " ${GR}Ingatan dikosongkan. Amaran dihantar semula pada semakan seterusnya.${NC}"; sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 22) BUKU JUALAN ----------
+# Catat jualan/sambung (RM), ringkasan bulanan, pelanggan terbaik. Data: /etc/kancil/jualan.tsv
+# Lajur: tarikh, jenis, user, RM, catatan
+JUAL_F="$KDIR/jualan.tsv"
+jual_add() {   # TARIKH JENIS USER RM CATATAN
+    local d="$1" t="$2" u="$3" hg="$4" nt="$5"
+    kn_isdate "$d" || return 1
+    [[ "$t" =~ ^(SSH|VMESS|VLESS|TROJAN|LAIN)$ ]] || return 1
+    [[ "$u" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    [[ "$hg" =~ ^[0-9]{1,6}(\.[0-9]{1,2})?$ ]] || return 1
+    nt=$(printf '%s' "$nt" | tr -d '\000-\037' | cut -c1-60)
+    mkdir -p "$KDIR" 2>/dev/null
+    printf '%s\t%s\t%s\t%s\t%s\n' "$d" "$t" "$u" "$hg" "$nt" >> "$JUAL_F"
+}
+jual_month() {   # YYYY-MM -> "jumlah bilangan"
+    if [ -s "$JUAL_F" ]; then awk -F'\t' -v m="$1" 'substr($1,1,7)==m {s+=$4; n++} END{printf "%.2f %d\n", s, n}' "$JUAL_F"; else echo "0.00 0"; fi
+}
+jual_report() {   # teks biasa, satu baris setiap rekod
+    local m pm ct cn pt pn avg chg
+    m=$(date +%Y-%m); pm=$(date -d "$(date +%Y-%m-01) -1 month" +%Y-%m)
+    read -r ct cn <<< "$(jual_month "$m")"; read -r pt pn <<< "$(jual_month "$pm")"
+    avg=$(awk -v t="$ct" -v n="$cn" 'BEGIN{ if (n>0) printf "%.2f", t/n; else print "0.00" }')
+    echo "Bulan ini ($m)"
+    echo "  RM $ct dari $cn jualan"
+    echo "  Purata RM $avg sejualan"
+    echo "Bulan lepas ($pm)"
+    echo "  RM $pt dari $pn jualan"
+    chg=$(awk -v a="$ct" -v b="$pt" 'BEGIN{ if (b>0) { d=(a-b)*100/b; printf "%s%.1f%%", (d>=0?"naik ":"turun "), (d>=0?d:-d) } else print "-" }')
+    echo "  Perubahan: $chg"
+    if [ -s "$JUAL_F" ]; then
+        echo "Ikut jenis (bulan ini)"
+        awk -F'\t' -v m="$m" 'substr($1,1,7)==m {s[$2]+=$4; c[$2]++} END{for (k in s) printf "%s|%.2f|%d\n", k, s[k], c[k]}' "$JUAL_F" | sort -t'|' -k2,2nr | awk -F'|' '{printf "  %s RM %s (%s)\n", $1, $2, $3}'
+        awk -F'\t' -v m="$m" 'substr($1,1,7)==m {s[$1]+=$4} END{b=""; v=-1; for (k in s) if (s[k]>v) {v=s[k]; b=k}; if (b!="") printf "Hari terbaik: %s RM %.2f\n", b, v}' "$JUAL_F"
+    fi
+}
+jual_top() {   # user|jumlah|bilangan  (10 teratas, semua masa)
+    [ -s "$JUAL_F" ] || return 0
+    awk -F'\t' '{s[$3]+=$4; c[$3]++} END{for (u in s) printf "%s|%.2f|%d\n", u, s[u], c[u]}' "$JUAL_F" | sort -t'|' -k2,2nr | head -n 10
+}
+jual_tg() {   # 0 = dihantar, 2 = tiada token
+    local body
+    [ -n "$CHATID" ] && [ -n "$KEY" ] || return 2
+    body=$(jual_report | while IFS= read -r l; do printf '%s\n' "$(kn_esc "$l")"; done)
+    kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>RINGKASAN JUALAN</b>" "━━━━━━━━━━━━━━━━" "$body" "━━━━━━━━━━━━━━━━" "$KN_BRAND")"
+}
+jual_csv() {   # 0 = dihantar, 1 = tiada data, 2 = tiada token
+    local f="$KDIR/jualan.csv"
+    [ -s "$JUAL_F" ] || return 1
+    [ -n "$CHATID" ] && [ -n "$KEY" ] || return 2
+    { echo 'tarikh,jenis,user,rm,catatan'
+      awk -F'\t' '{ n = $5; gsub(/"/, "\"\"", n); if (n ~ /^[=+@-]/) n = "\047" n; printf "%s,%s,%s,%s,\"%s\"\n", $1, $2, $3, $4, n }' "$JUAL_F"; } > "$f"
+    curl -s --max-time 30 -F "chat_id=$CHATID" -F "document=@$f" -F "caption=Buku jualan Kancil Ecem" "https://api.telegram.org/bot$KEY/sendDocument" >/dev/null 2>&1
+    rm -f "$f"
+    return 0
+}
+t_jual() {
+    local p ct cn t u hg nt d yn def i m tot max n bar j mark l
+    while true; do
+        read -r ct cn <<< "$(jual_month "$(date +%Y-%m)")"
+        clear; echo ""
+        kn_top; kn_title "BUKU JUALAN"; kn_mid
+        printf '%b│%b Bulan ini : RM %s (%s jualan)\n' "$COLOR1" "$NC" "$ct" "$cn"
+        kn_mid
+        kn_item1 "01" "CATAT JUALAN"
+        kn_item1 "02" "RINGKASAN (+ hantar Telegram)"
+        kn_item1 "03" "PELANGGAN TERBAIK"
+        kn_item1 "04" "6 BULAN TERKINI"
+        kn_item1 "05" "SENARAI TERKINI"
+        kn_item1 "06" "HANTAR CSV KE TELEGRAM"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if kn_pick; then t="$KN_PJ"; u="$KN_PU"
+                else
+                    read -rp " Akaun dah dipadam? Catat juga (y/n): " yn
+                    [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                    read -rp " Jenis (SSH/VMESS/VLESS/TROJAN/LAIN): " t; t=$(printf '%s' "$t" | tr 'a-z' 'A-Z')
+                    read -rp " Nama user: " u
+                fi
+                def=$(awk -F'\t' -v t="$t" '$2==t {p=$4} END{print p}' "$JUAL_F" 2>/dev/null)
+                read -rp " Harga RM${def:+ [$def]}: " hg; hg=${hg:-$def}
+                read -rp " Tarikh (kosong = hari ini): " d; d=${d:-$(date +%F)}
+                read -rp " Catatan (boleh kosong): " nt
+                if jual_add "$d" "$t" "$u" "$hg" "$nt"; then echo -e " ${GR}Dicatat: $t $u RM $hg ($d)${NC}"
+                else echo -e " ${RD}Tak sah. Semak jenis, nama, harga (cth 10 atau 12.50) dan tarikh.${NC}"; fi
+                sleep 2 ;;
+            2|02)
+                clear; echo ""
+                kn_top; kn_title "RINGKASAN JUALAN"; kn_mid
+                while IFS= read -r l; do printf '%b│%b %s\n' "$COLOR1" "$NC" "$l"; done < <(jual_report)
+                kn_bot
+                read -rp " Hantar ke Telegram? (y/n): " yn
+                if [ "$yn" = y ] || [ "$yn" = Y ]; then
+                    if jual_tg; then echo -e " ${GR}Dihantar.${NC}"; else echo -e " ${RD}Telegram belum disetkan.${NC}"; fi
+                    sleep 2
+                fi ;;
+            3|03)
+                clear; echo ""
+                kn_top; kn_title "PELANGGAN TERBAIK"; kn_mid
+                n=0
+                while IFS='|' read -r u tot i; do
+                    n=$((n+1)); mark=""; [ "$i" -ge 3 ] && mark=" *"
+                    printf '%b│%b %2d. %-12.12s RM %s (%sx)%s\n' "$COLOR1" "$NC" "$n" "$u" "$tot" "$i" "$mark"
+                done < <(jual_top)
+                [ "$n" -eq 0 ] && printf '%b│%b Belum ada jualan dicatat\n' "$COLOR1" "$NC"
+                kn_mid; printf '%b│%b * = pelanggan setia (3 kali atau lebih)\n' "$COLOR1" "$NC"
+                kn_bot; kn_pause ;;
+            4|04)
+                clear; echo ""
+                kn_top; kn_title "6 BULAN TERKINI"; kn_mid
+                max=0; declare -a MT=() MN=()
+                for i in 5 4 3 2 1 0; do
+                    m=$(date -d "$(date +%Y-%m-01) -$i month" +%Y-%m)
+                    read -r tot n <<< "$(jual_month "$m")"
+                    MT[$i]="$tot"; MN[$i]="$m"
+                    j=$(awk -v t="$tot" 'BEGIN{printf "%d", t}'); [ "$j" -gt "$max" ] && max=$j
+                done
+                for i in 5 4 3 2 1 0; do
+                    j=$(awk -v t="${MT[$i]}" -v mx="$max" 'BEGIN{ if (mx>0) printf "%d", t*16/mx; else print 0 }')
+                    [ "$j" -eq 0 ] && awk -v t="${MT[$i]}" 'BEGIN{exit !(t>0)}' && j=1
+                    bar=""; for (( n=0; n<j; n++ )); do bar+="█"; done
+                    printf '%b│%b %s %-16s %s\n' "$COLOR1" "$NC" "${MN[$i]}" "$bar" "${MT[$i]}"
+                done
+                kn_bot; kn_pause ;;
+            5|05)
+                clear; echo ""
+                kn_top; kn_title "SENARAI TERKINI"; kn_mid
+                if [ -s "$JUAL_F" ]; then
+                    while IFS=$'\t' read -r d t u hg nt; do
+                        printf '%b│%b %s %-6s %-10.10s RM %s\n' "$COLOR1" "$NC" "$d" "$t" "$u" "$hg"
+                        [ -n "$nt" ] && printf '%b│%b   %b↳ %s%b\n' "$COLOR1" "$NC" "$COLOR1" "$nt" "$NC"
+                    done < <(tail -n 15 "$JUAL_F" | tac)
+                else printf '%b│%b Belum ada jualan dicatat\n' "$COLOR1" "$NC"; fi
+                kn_bot
+                if [ -s "$JUAL_F" ]; then
+                    read -rp " Padam entri paling atas (terbaru)? (y/n): " yn
+                    if [ "$yn" = y ] || [ "$yn" = Y ]; then sed -i '$d' "$JUAL_F"; echo -e " ${GR}Dipadam.${NC}"; sleep 1; fi
+                else kn_pause; fi ;;
+            6|06)
+                jual_csv; case $? in
+                    0) echo -e " ${GR}CSV dihantar ke Telegram.${NC}" ;;
+                    1) echo -e " ${YL}Belum ada jualan.${NC}" ;;
+                    *) echo -e " ${RD}Telegram belum disetkan.${NC}" ;;
+                esac
+                sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 23) AKAUN TIDUR ----------
+# Rekod harian: bila kali terakhir akaun Xray digunakan (guna kuota bertambah atau ada dalam log akses).
+# Akaun yang senyap N hari = pelanggan yang mungkin tak sambung lagi. Data: /etc/kancil/tidur.tsv
+TIDUR_F="$KDIR/tidur.tsv"
+TIDUR_HARI_F="$KDIR/tidur.hari"
+TIDUR_CRON="/etc/cron.d/kancil-tidur"
+tidur_hari() {
+    local v
+    v=$(head -n1 "$TIDUR_HARI_F" 2>/dev/null | tr -cd '0-9')
+    if [ -n "$v" ] && [ "$v" -ge 3 ] && [ "$v" -le 365 ]; then echo "$v"; else echo 14; fi
+}
+tidur_aktif() {   # pengguna dalam log akses Xray (satu setiap baris)
+    [ -s "$XLOG" ] || return 0
+    tail -n 200000 "$XLOG" 2>/dev/null | awk '/ accepted / && /email: / { u = $0; sub(/.*email: /, "", u); sub(/[ \t].*$/, "", u); if (u != "") print u }' | sort -u
+}
+tidur_rekod() {
+    local t u x used old otb ols first today act tmp
+    today=$(date +%F)
+    mkdir -p "$KDIR" 2>/dev/null
+    tmp=$(mktemp) || return 1
+    act=$(tidur_aktif)
+    while IFS='|' read -r t u x; do
+        [ -z "$u" ] && continue
+        [ "$t" = SSH ] && continue
+        tg_has "$t" "$u" && continue
+        used=$(kad_used "$t" "$u"); used=${used:--}
+        old=$(awk -F'\t' -v t="$t" -v u="$u" '$1==t && $2==u {print; exit}' "$TIDUR_F" 2>/dev/null)
+        if [ -z "$old" ]; then
+            printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$u" "$used" "$today" "$today" >> "$tmp"
+            continue
+        fi
+        IFS=$'\t' read -r _ _ otb ols first <<< "$old"
+        if [[ "$used" =~ ^[0-9]+$ && "$otb" =~ ^[0-9]+$ ]] && [ "$used" -gt "$otb" ]; then ols="$today"; fi
+        if [ -n "$act" ] && printf '%s\n' "$act" | grep -qxF -- "$u"; then ols="$today"; fi
+        printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$u" "$used" "$ols" "${first:-$today}" >> "$tmp"
+    done < <(kn_rows)
+    cat "$tmp" > "$TIDUR_F"; rm -f "$tmp"
+    return 0
+}
+tidur_list() {   # JENIS|user|hari_senyap|tamat|dijejak_sejak  (>= ambang, paling lama dahulu)
+    local t u ob ols first x lim h rows
+    [ -s "$TIDUR_F" ] || return 0
+    lim=$(tidur_hari)
+    rows=$(kn_rows)
+    while IFS=$'\t' read -r t u ob ols first; do
+        [ -z "$u" ] && continue
+        kn_isdate "$ols" || continue
+        h=$(( -$(kn_days "$ols") ))
+        [ "$h" -ge "$lim" ] || continue
+        x=$(printf '%s\n' "$rows" | awk -F'|' -v t="$t" -v u="$u" '$1==t && $2==u {print $3; exit}')
+        printf '%s|%s|%s|%s|%s\n' "$t" "$u" "$h" "$x" "$first"
+    done < <(cat "$TIDUR_F") | sort -t'|' -k3,3nr
+}
+tidur_on()  { printf '%s\n' 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' '20 5 * * * root /usr/bin/m-tools tidur >/dev/null 2>&1' > "$TIDUR_CRON" 2>/dev/null && chmod 644 "$TIDUR_CRON"; }
+tidur_off() { rm -f "$TIDUR_CRON"; }
+tidur_tg() {   # 0 = dihantar, 1 = tiada akaun tidur, 2 = tiada token
+    local t u h x f nm ph txt i=0 batch="" line
+    [ -n "$CHATID" ] && [ -n "$KEY" ] || return 2
+    [ -f "$KAD_CRON" ] && kad_secret >/dev/null
+    while IFS='|' read -r t u h x f; do
+        [ -z "$u" ] && continue
+        i=$((i+1))
+        line=$(printf '%s. <code>%s</code> %s senyap %s hari' "$i" "$(kn_esc "$u")" "$t" "$h")
+        [ -n "$x" ] && line+=" ($(kn_dtext "$(kn_days "$x")"))"
+        nm=$(kn_nota "$u"); ph=$(kn_phone "$nm") || ph=""
+        if [ -n "$ph" ]; then
+            txt="Salam. Dah lama akaun $t $u tak digunakan. Ada masalah sambungan atau perlukan bantuan? Boleh balas mesej ni ya."
+            line+=$(printf ' <a href="https://wa.me/%s?text=%s">WA</a>' "$ph" "$(kn_urlenc "$txt")")
+        fi
+        batch+="$line"$'\n'
+        if [ $((i % 10)) -eq 0 ]; then
+            kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>AKAUN TIDUR</b> (tekan WA, tanya khabar)" "━━━━━━━━━━━━━━━━" "$batch")"
+            batch=""
+        fi
+    done < <(tidur_list)
+    [ "$i" -gt 0 ] || return 1
+    [ -n "$batch" ] && kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>AKAUN TIDUR</b> (tekan WA, tanya khabar)" "━━━━━━━━━━━━━━━━" "$batch")"
+    TIDUR_N=$i
+    return 0
+}
+t_tidur() {
+    local p st n lim tr0 t u h x f nm rc yn v
+    while true; do
+        [ -f "$TIDUR_CRON" ] && st="${GR}ON${NC}" || st="${RD}OFF${NC}"
+        lim=$(tidur_hari)
+        tr0=$(awk 'NF{n++} END{print n+0}' "$TIDUR_F" 2>/dev/null)
+        n=$(tidur_list | awk 'NF{n++} END{print n+0}')
+        clear; echo ""
+        kn_top; kn_title "AKAUN TIDUR"; kn_mid
+        printf '%b│%b Rekod harian : %b\n' "$COLOR1" "$NC" "$st"
+        printf '%b│%b Dijejak      : %s akaun Xray\n' "$COLOR1" "$NC" "${tr0:-0}"
+        printf '%b│%b Ambang       : senyap %s hari\n' "$COLOR1" "$NC" "$lim"
+        printf '%b│%b Akaun tidur  : %s\n' "$COLOR1" "$NC" "$n"
+        printf '%b│%b (SSH tak dijejak. Kira bermula bila mula rekod)\n' "$COLOR1" "$NC"
+        kn_mid
+        kn_item1 "01" "HIDUP / MATI (rekod harian)"
+        kn_item1 "02" "SENARAI AKAUN TIDUR"
+        kn_item1 "03" "TETAP AMBANG HARI"
+        kn_item1 "04" "HANTAR KE TELEGRAM (+ WA)"
+        kn_item1 "05" "REKOD SEKARANG"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if [ -f "$TIDUR_CRON" ]; then tidur_off; echo -e " ${YL}Rekod harian dimatikan.${NC}"
+                elif tidur_on; then tidur_rekod; echo -e " ${GR}Rekod harian dihidupkan (tiap pagi 05:20).${NC}"
+                else echo -e " ${RD}Gagal hidupkan.${NC}"; fi
+                sleep 2 ;;
+            2|02)
+                clear; echo ""
+                kn_top; kn_title "AKAUN TIDUR"; kn_mid
+                if [ "$n" -eq 0 ]; then printf '%b│%b Tiada akaun senyap %s hari ke atas\n' "$COLOR1" "$NC" "$lim"; else
+                    while IFS='|' read -r t u h x f; do
+                        printf '%b│%b %-6s %-12.12s senyap %s hari\n' "$COLOR1" "$NC" "$t" "$u" "$h"
+                        nm=$(kn_nota "$u")
+                        printf '%b│%b   %b%s%b\n' "$COLOR1" "$NC" "$COLOR1" "${x:+$(kn_dtext "$(kn_days "$x")")}${nm:+ | $nm}" "$NC"
+                    done < <(tidur_list)
+                fi
+                kn_bot; kn_pause ;;
+            3|03)
+                read -rp " Senyap berapa hari dikira tidur? (3-365): " v
+                if [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -ge 3 ] && [ "$v" -le 365 ]; then
+                    mkdir -p "$KDIR" 2>/dev/null; printf '%s\n' "$v" > "$TIDUR_HARI_F"; echo -e " ${GR}Ambang ditetapkan: $v hari.${NC}"
+                else echo -e " ${RD}Nombor tak sah.${NC}"; fi
+                sleep 2 ;;
+            4|04)
+                tidur_tg; rc=$?
+                case $rc in
+                    0) echo -e " ${GR}Dihantar: ${TIDUR_N} akaun tidur.${NC}" ;;
+                    1) echo -e " ${YL}Tiada akaun tidur.${NC}" ;;
+                    *) echo -e " ${RD}Telegram belum disetkan.${NC}" ;;
+                esac
+                sleep 3 ;;
+            5|05) tidur_rekod; echo -e " ${GR}Siap direkod.${NC}"; sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 24) PULIH AKAUN ----------
+# Simpan salinan butiran tiap akaun (tiap jam). Akaun yang dah dipadam (tamat atau tersilap) boleh dipulihkan
+# dengan UUID / kata laluan yang sama, supaya pelanggan tak perlu tukar config. Simpanan dibuang selepas 30 hari.
+ARKIB_DIR="$KDIR/arkib"
+ARKIB_CRON="/etc/cron.d/kancil-arkib"
+ARKIB_HARI=30
+arkib_qpath() { case "$1" in VMESS) echo "/etc/vmess/$2";; VLESS) echo "/etc/vless/$2";; TROJAN) echo "/etc/trojan/$2";; esac; }
+arkib_ipath() { case "$1" in VMESS) echo "/etc/vmess/$2IP";; VLESS) echo "/etc/vless/$2IP";; TROJAN) echo "/etc/trojan/$2IP";; SSH) echo "/etc/xray/sshx/$2IP";; esac; }
+arkib_upath() { case "$1" in VMESS) echo "/etc/limit/vmess/$2";; VLESS) echo "/etc/limit/vless/$2";; TROJAN) echo "/etc/limit/trojan/$2";; esac; }
+arkib_xray() {   # DIR -> tulis DIR/JENIS_user.x (baris penanda dan baris JSON selepasnya)
+    awk -v dir="$1" '
+        flag != "" { f = dir "/" flag; print "J\t" $0 >> f; close(f); flag = ""; next }
+        $1 ~ /^#(vl|vlg|vm|vmg|tr|trg)$/ && NF >= 3 && $2 ~ /^[A-Za-z0-9_.-]+$/ {
+            t = ($1 ~ /^#vl/) ? "VLESS" : (($1 ~ /^#vm/) ? "VMESS" : "TROJAN")
+            flag = t "_" $2 ".x"; f = dir "/" flag; print "M\t" $0 >> f; close(f)
+        }
+    ' "$XRAY_CFG" 2>/dev/null
+}
+arkib_snap() {   # simpan salinan semua akaun. Bilangan di ARKIB_N
+    local w t u x f p q ip nt s n=0
+    mkdir -p "$ARKIB_DIR/.w" 2>/dev/null || return 1
+    chmod 700 "$ARKIB_DIR" 2>/dev/null
+    w="$ARKIB_DIR/.w"; rm -f "$w"/* 2>/dev/null
+    arkib_xray "$w"
+    while IFS='|' read -r t u x; do
+        [ -z "$u" ] && continue
+        [[ "$u" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+        tg_has "$t" "$u" && continue
+        f="$ARKIB_DIR/${t}_${u}"
+        p=""
+        if [ "$t" = SSH ]; then
+            p=$(awk -v u="$u" '$1=="###" && $2==u { s = $0; sub(/^### [^ ]+ [^ ]+ ?/, "", s); print s; exit }' "$SSH_LIST" 2>/dev/null)
+            [ -n "$p" ] || continue
+        else
+            [ -s "$w/${t}_${u}.x" ] || continue
+        fi
+        {
+            printf 'S\t%s\nD\t%s\n' "$(date +%F)" "$x"
+            if [ "$t" = SSH ]; then printf 'P\t%s\n' "$p"
+            else
+                cat "$w/${t}_${u}.x"
+                q=$(arkib_qpath "$t" "$u"); [ -f "$q" ] && printf 'Q\t%s\n' "$(head -n1 "$q" | tr -cd '0-9')"
+            fi
+            ip=$(arkib_ipath "$t" "$u"); [ -f "$ip" ] && printf 'I\t%s\n' "$(head -n1 "$ip" | tr -cd '0-9')"
+            nt=$(kn_nota "$u"); [ -n "$nt" ] && printf 'N\t%s\n' "$nt"
+            true
+        } > "$f.new" && chmod 600 "$f.new" && mv -f "$f.new" "$f"
+        n=$((n+1))
+    done < <(kn_rows)
+    rm -f "$w"/* 2>/dev/null
+    for f in "$ARKIB_DIR"/*_*; do
+        [ -f "$f" ] || continue
+        s=$(awk -F'\t' '$1=="S" {print $2; exit}' "$f")
+        if ! kn_isdate "$s"; then rm -f "$f"; continue; fi
+        [ "$(kn_days "$s")" -lt "-$ARKIB_HARI" ] && rm -f "$f"
+    done
+    ARKIB_N=$n
+    return 0
+}
+arkib_list() {   # JENIS|user|terakhir_dilihat|tamat_asal|nota  (yang tak ada lagi dalam sistem), terkini dahulu
+    local f b t u s x nt rows
+    rows=$(kn_rows | awk -F'|' '{print $1 "|" $2}')
+    for f in "$ARKIB_DIR"/*_*; do
+        [ -f "$f" ] || continue
+        b=${f##*/}; t=${b%%_*}; u=${b#*_}
+        printf '%s\n' "$rows" | grep -qxF -- "$t|$u" && continue
+        s=$(awk -F'\t' '$1=="S" {print $2; exit}' "$f")
+        x=$(awk -F'\t' '$1=="D" {print $2; exit}' "$f")
+        nt=$(awk -F'\t' '$1=="N" {print $2; exit}' "$f"); nt=${nt//|/ }
+        printf '%s|%s|%s|%s|%s\n' "$t" "$u" "$s" "$x" "$nt"
+    done | sort -t'|' -k3,3r -k2,2
+}
+# pulang: 0 ok | 1 gagal atau tiada simpanan | 2 akaun dah wujud | 3 penanda config tak jumpa
+#         4 ujian xray gagal (dipulihkan) | 5 xray tak hidup (dipulihkan) | 6 gagal cipta pengguna SSH
+arkib_xray_put() {   # FAIL_ARKIB TARIKH_BARU
+    local af="$1" nd="$2" tmp bk rc o
+    mkdir -p "$ARKIB_DIR/bak" 2>/dev/null || return 1
+    tmp=$(mktemp) || return 1
+    awk -v af="$af" -v nd="$nd" '
+        BEGIN {
+            tg["#vl"] = "#vless"; tg["#vlg"] = "#vlessgrpc"; tg["#vm"] = "#vmess"; tg["#vmg"] = "#vmessgrpc"; tg["#tr"] = "#trojanws"; tg["#trg"] = "#trojangrpc"
+            cur = 0
+            while ((getline l < af) > 0) {
+                i = index(l, "\t"); if (i < 1) continue
+                k = substr(l, 1, i - 1); v = substr(l, i + 1)
+                if (k == "M") {
+                    nf = split(v, a, " ")
+                    if (nf < 3 || !(a[1] in tg)) { cur = 0; continue }
+                    a[3] = nd; s = a[1]; for (j = 2; j <= nf; j++) s = s " " a[j]
+                    n++; cur = n; mk[n] = tg[a[1]]; ml[n] = s; jl[n] = ""
+                } else if (k == "J" && cur > 0) { jl[cur] = v; cur = 0 }
+            }
+            for (j = 1; j <= n; j++) if (jl[j] != "") need++
+        }
+        { print }
+        NF == 1 {
+            for (j = 1; j <= n; j++) if ($1 == mk[j] && jl[j] != "" && !done[j]) { print ml[j]; print jl[j]; done[j] = 1; ins++ }
+        }
+        END { if (need == 0 || ins != need) exit 3 }
+    ' "$XRAY_CFG" > "$tmp"
+    rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then rm -f "$tmp"; return 3; fi
+    bk="$ARKIB_DIR/bak/config.$(date +%Y%m%d-%H%M%S).$$"
+    cp -a "$XRAY_CFG" "$bk" || { rm -f "$tmp"; return 1; }
+    cat "$tmp" > "$XRAY_CFG"; rm -f "$tmp"
+    if ! bulk_xtest; then cat "$bk" > "$XRAY_CFG"; return 4; fi
+    ls -1t "$ARKIB_DIR/bak" 2>/dev/null | tail -n +6 | while read -r o; do rm -f "$ARKIB_DIR/bak/$o"; done
+    systemctl restart xray >/dev/null 2>&1
+    sleep 1
+    if command -v systemctl >/dev/null 2>&1 && ! systemctl is-active --quiet xray 2>/dev/null; then
+        cat "$bk" > "$XRAY_CFG"; systemctl restart xray >/dev/null 2>&1
+        return 5
+    fi
+    return 0
+}
+arkib_restore() {   # JENIS USER HARI
+    local t="$1" u="$2" days="$3" f nexp pw q ip nt qp ipp up rc
+    [[ "$u" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    [[ "$days" =~ ^[0-9]{1,4}$ ]] && [ "$days" -ge 1 ] || return 1
+    f="$ARKIB_DIR/${t}_${u}"
+    [ -s "$f" ] || return 1
+    kn_rows | awk -F'|' -v t="$t" -v u="$u" '$1==t && $2==u {f=1} END{exit !f}' && return 2
+    nexp=$(date -d "+$days days" +%F 2>/dev/null) || return 1
+    q=$(awk -F'\t' '$1=="Q" {print $2; exit}' "$f")
+    ip=$(awk -F'\t' '$1=="I" {print $2; exit}' "$f")
+    nt=$(awk -F'\t' '$1=="N" {print $2; exit}' "$f")
+    case "$t" in
+        SSH)
+            pw=$(awk -F'\t' '$1=="P" {print substr($0, 3); exit}' "$f")
+            [ -n "$pw" ] || return 1
+            id "$u" >/dev/null 2>&1 && return 2
+            useradd -e "$nexp" -s /bin/false -M "$u" 2>/dev/null || return 6
+            printf '%s:%s\n' "$u" "$pw" | chpasswd 2>/dev/null || { userdel "$u" 2>/dev/null; return 6; }
+            printf '### %s %s %s\n' "$u" "$nexp" "$pw" >> "$SSH_LIST"
+            ;;
+        VMESS|VLESS|TROJAN)
+            arkib_xray_put "$f" "$nexp"; rc=$?
+            [ "$rc" -eq 0 ] || return "$rc"
+            qp=$(arkib_qpath "$t" "$u")
+            if [ -n "$q" ] && [ -n "$qp" ]; then mkdir -p "$(dirname "$qp")" 2>/dev/null; printf '%s\n' "$q" > "$qp"; fi
+            up=$(arkib_upath "$t" "$u")
+            if [ -n "$up" ]; then mkdir -p "$(dirname "$up")" 2>/dev/null; printf '0\n' > "$up"; fi
+            ;;
+        *) return 1 ;;
+    esac
+    ipp=$(arkib_ipath "$t" "$u")
+    if [ -n "$ip" ] && [ -n "$ipp" ]; then mkdir -p "$(dirname "$ipp")" 2>/dev/null; printf '%s\n' "$ip" > "$ipp"; fi
+    if [ -n "$nt" ] && [ ! -f "$NOTA_DIR/$u" ]; then printf '%s\n' "$nt" > "$NOTA_DIR/$u"; fi
+    ARKIB_NEW="$nexp"
+    return 0
+}
+arkib_msg() {
+    case "$1" in
+        1) echo "Gagal. Tiada simpanan atau data tak sah." ;;
+        2) echo "Akaun dengan nama tu dah wujud." ;;
+        3) echo "Penanda config Xray tak jumpa. Tiada apa diubah." ;;
+        4) echo "Ujian config Xray gagal. Config dipulihkan." ;;
+        5) echo "Xray tak hidup selepas ubah. Config dipulihkan." ;;
+        6) echo "Gagal cipta pengguna SSH." ;;
+        *) echo "Gagal." ;;
+    esac
+}
+arkib_on()  { printf '%s\n' 'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' '7 * * * * root /usr/bin/m-tools arkib >/dev/null 2>&1' > "$ARKIB_CRON" 2>/dev/null && chmod 644 "$ARKIB_CRON"; }
+arkib_off() { rm -f "$ARKIB_CRON"; }
+t_pulih() {
+    local p st n i t u s x nt d yn hari rc cnt lst
+    while true; do
+        [ -f "$ARKIB_CRON" ] && st="${GR}ON${NC}" || st="${RD}OFF${NC}"
+        lst=$(arkib_list); n=$(printf '%s\n' "$lst" | awk 'NF{n++} END{print n+0}')
+        cnt=$(ls -1 "$ARKIB_DIR" 2>/dev/null | grep -c '_')
+        clear; echo ""
+        kn_top; kn_title "PULIH AKAUN"; kn_mid
+        printf '%b│%b Simpanan auto : %b (tiap jam)\n' "$COLOR1" "$NC" "$st"
+        printf '%b│%b Disimpan      : %s akaun (%s hari)\n' "$COLOR1" "$NC" "${cnt:-0}" "$ARKIB_HARI"
+        printf '%b│%b Boleh dipulih : %s akaun dah dipadam\n' "$COLOR1" "$NC" "$n"
+        printf '%b│%b UUID / kata laluan sama, config pelanggan kekal.\n' "$COLOR1" "$NC"
+        kn_mid
+        kn_item1 "01" "HIDUP / MATI (simpanan auto)"
+        kn_item1 "02" "SENARAI AKAUN DIPADAM"
+        kn_item1 "03" "PULIHKAN AKAUN"
+        kn_item1 "04" "SIMPAN SEKARANG"
+        kn_item1 "05" "KOSONGKAN SIMPANAN"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01)
+                if [ -f "$ARKIB_CRON" ]; then arkib_off; echo -e " ${YL}Simpanan auto dimatikan.${NC}"
+                elif arkib_on; then arkib_snap; echo -e " ${GR}Dihidupkan. ${ARKIB_N:-0} akaun disimpan sekarang.${NC}"
+                else echo -e " ${RD}Gagal hidupkan.${NC}"; fi
+                sleep 2 ;;
+            2|02|3|03)
+                clear; echo ""
+                kn_top; kn_title "AKAUN DIPADAM"; kn_mid
+                if [ "$n" -eq 0 ]; then printf '%b│%b Tiada. (simpanan hanya untuk akaun yang\n' "$COLOR1" "$NC"; printf '%b│%b pernah dilihat semasa simpanan auto hidup)\n' "$COLOR1" "$NC"; else
+                    i=0
+                    while IFS='|' read -r t u s x nt; do
+                        [ -z "$u" ] && continue
+                        i=$((i+1)); d=$(( -$(kn_days "$s") ))
+                        printf '%b│%b %2d) %-6s %-12.12s\n' "$COLOR1" "$NC" "$i" "$t" "$u"
+                        printf '%b│%b     dilihat %s hari lalu, tamat %s\n' "$COLOR1" "$NC" "$d" "$x"
+                        [ -n "$nt" ] && printf '%b│%b     %b↳ %s%b\n' "$COLOR1" "$NC" "$COLOR1" "$nt" "$NC"
+                    done <<< "$lst"
+                fi
+                kn_bot
+                if [ "$p" = 2 ] || [ "$p" = 02 ] || [ "$n" -eq 0 ]; then kn_pause; continue; fi
+                read -rp " Pulihkan nombor: " i
+                if ! [[ "$i" =~ ^[1-9][0-9]*$ ]] || [ "$i" -gt "$n" ]; then echo -e " ${RD}Pilihan tak sah.${NC}"; sleep 2; continue; fi
+                IFS='|' read -r t u s x nt <<< "$(printf '%s\n' "$lst" | sed -n "${i}p")"
+                read -rp " Berapa hari aktif? [30]: " hari; hari=${hari:-30}
+                if ! [[ "$hari" =~ ^[0-9]{1,4}$ ]] || [ "$hari" -lt 1 ]; then echo -e " ${RD}Nombor tak sah.${NC}"; sleep 2; continue; fi
+                read -rp " Pulihkan $t $u untuk $hari hari? (y/n): " yn
+                [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                arkib_restore "$t" "$u" "$hari"; rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    echo -e " ${GR}Dipulihkan. Tamat baru: $ARKIB_NEW. Config lama pelanggan masih sah.${NC}"
+                    [ "$(kad_count)" -gt 0 ] && kad_gen
+                    [ -n "$CHATID" ] && [ -n "$KEY" ] && kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>Akaun dipulihkan</b>" "━━━━━━━━━━━━━━━━" "User   : <code>$(kn_esc "$u")</code> ($t)" "Tamat  : $ARKIB_NEW")"
+                else echo -e " ${RD}$(arkib_msg "$rc")${NC}"; fi
+                sleep 3 ;;
+            4|04) arkib_snap; echo -e " ${GR}${ARKIB_N:-0} akaun disimpan.${NC}"; sleep 2 ;;
+            5|05)
+                read -rp " Padam semua simpanan? Akaun dipadam tak boleh dipulih lagi. (y/n): " yn
+                [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                rm -rf "${ARKIB_DIR:?}"/* 2>/dev/null; echo -e " ${GR}Dikosongkan.${NC}"; sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- 25) DOKTOR AKAUN ----------
+# Semak kesihatan data akaun: config Xray, pasangan baris rosak, nama berganda, akaun tamat tak dipadam,
+# pengguna SSH hantu, fail kuota yatim, tangguh tanpa fail asal. "Baiki" hanya buat yang selamat.
+DOK_L=(); DOK_BAD=0; DOK_WARN=0; DOK_GHOST=(); DOK_ORPH=()
+dok_add() { DOK_L+=("$1|$2"); case "$1" in BAD) DOK_BAD=$((DOK_BAD+1));; WARN) DOK_WARN=$((DOK_WARN+1));; esac; }
+dok_scan() {
+    local o n names t u x d lim dd f rows k xb
+    DOK_L=(); DOK_BAD=0; DOK_WARN=0; DOK_GHOST=(); DOK_ORPH=()
+    # 1) config xray
+    xb=$(command -v xray 2>/dev/null || ls /usr/local/bin/xray 2>/dev/null | head -n1)
+    if [ -z "$xb" ]; then dok_add WARN "Xray tiada untuk diuji"
+    elif bulk_xtest; then dok_add OK "Config Xray sah (ujian lulus)"
+    else dok_add BAD "Config Xray GAGAL ujian"; fi
+    # 2) pasangan penanda dan baris JSON
+    o=$(awk '
+        flag != "" { if (index($0, "\"email\": \"" flag "\"") == 0 && index($0, "\"email\":\"" flag "\"") == 0) { bad++; names = names " " flag }; flag = ""; next }
+        $1 ~ /^#(vl|vlg|vm|vmg|tr|trg)$/ && NF >= 3 { flag = $2 }
+        END { print bad + 0 "|" names }' "$XRAY_CFG" 2>/dev/null)
+    n=${o%%|*}; names=${o#*|}
+    if [ "${n:-0}" -gt 0 ]; then dok_add BAD "$n pasangan baris rosak:${names:0:40}"; else dok_add OK "Pasangan baris akaun semua padan"; fi
+    # 3) nama berganda dalam jenis yang sama
+    o=$(awk '$1 ~ /^#(vl|vlg|vm|vmg|tr|trg)$/ && NF >= 3 { k = $1 " " $2; c[k]++ } END { for (k in c) if (c[k] > 1) { split(k, a, " "); print a[2] } }' "$XRAY_CFG" 2>/dev/null | sort -u | tr '\n' ' ')
+    o=$(printf '%s' "$o" | sed 's/ *$//')
+    if [ -n "$o" ]; then dok_add BAD "Nama berganda: ${o:0:40}"; else dok_add OK "Tiada nama berganda"; fi
+    # 4) tamat lama tak dipadam
+    n=0; names=""
+    while IFS='|' read -r t u x; do
+        [ -z "$u" ] && continue
+        d=$(kn_days "$x")
+        if [ "$d" -lt -3 ] 2>/dev/null; then n=$((n+1)); names+="$u "; fi
+    done < <(kn_rows)
+    if [ "$n" -gt 0 ]; then dok_add WARN "$n akaun tamat >3 hari belum dipadam: ${names:0:30}"; else dok_add OK "Tiada akaun tamat tertinggal"; fi
+    # 5) pengguna SSH hantu (ada dalam senarai, tiada dalam sistem)
+    n=0; names=""
+    if [ -f "$SSH_LIST" ]; then
+        while read -r _ u _; do
+            [ -z "$u" ] && continue
+            id "$u" >/dev/null 2>&1 && continue
+            n=$((n+1)); names+="$u "; DOK_GHOST+=("$u")
+        done < <(grep -E '^### ' "$SSH_LIST")
+    fi
+    if [ "$n" -gt 0 ]; then dok_add WARN "$n SSH hantu (boleh dibaiki): ${names:0:28}"; else dok_add OK "Senarai SSH padan dengan sistem"; fi
+    # 6) fail guna kuota yatim
+    n=0; rows=$(kn_rows)
+    for k in vless vmess trojan; do
+        for f in /etc/limit/$k/*; do
+            [ -f "$f" ] || continue
+            u=${f##*/}
+            t=$(printf '%s' "$k" | tr 'a-z' 'A-Z')
+            printf '%s\n' "$rows" | awk -F'|' -v t="$t" -v u="$u" '$1==t && $2==u {f=1} END{exit !f}' && continue
+            n=$((n+1)); DOK_ORPH+=("$f")
+        done
+    done
+    if [ "$n" -gt 0 ]; then dok_add WARN "$n fail rekod guna yatim (boleh dibaiki)"; else dok_add OK "Tiada fail rekod guna yatim"; fi
+    # 7) tangguh tanpa fail asal
+    n=0; names=""
+    if [ -s "$TG_LIST" ]; then
+        while IFS=$'\t' read -r t u _; do
+            [ -z "$u" ] && continue
+            [ "$t" = SSH ] && continue
+            [ -s "$TG_DIR/cred/${t}_${u}" ] || { n=$((n+1)); names+="$u "; }
+        done < <(cat "$TG_LIST")
+    fi
+    if [ "$n" -gt 0 ]; then dok_add BAD "$n tangguh hilang fail asal: ${names:0:28}"; else dok_add OK "Akaun ditangguh selamat"; fi
+    # 8) tetapan asas
+    if [ -z "$CHATID" ] || [ -z "$KEY" ]; then dok_add WARN "Telegram belum disetkan"; else dok_add OK "Telegram disetkan"; fi
+    if [ -z "$domain" ]; then dok_add WARN "Domain tiada (/etc/xray/domain)"; else dok_add OK "Domain: ${domain:0:28}"; fi
+}
+dok_fix() {   # baiki yang selamat. Bilangan dibaiki di DOK_FIXED
+    local u f ue
+    DOK_FIXED=0
+    for u in "${DOK_GHOST[@]}"; do
+        [[ "$u" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+        ue=${u//./\\.}
+        sed -i -E "/^### ${ue} /d" "$SSH_LIST" && DOK_FIXED=$((DOK_FIXED+1))
+    done
+    for f in "${DOK_ORPH[@]}"; do
+        [ -f "$f" ] && rm -f "$f" && DOK_FIXED=$((DOK_FIXED+1))
+    done
+    return 0
+}
+dok_tg() {   # 0 = dihantar, 2 = tiada token
+    local l body=""
+    [ -n "$CHATID" ] && [ -n "$KEY" ] || return 2
+    for l in "${DOK_L[@]}"; do
+        case "${l%%|*}" in OK) body+="✔ ";; WARN) body+="⚠ ";; BAD) body+="✘ ";; esac
+        body+="$(kn_esc "${l#*|}")"$'\n'
+    done
+    kn_send "$(printf '%s\n' "✦ <b>KANCIL ECEM</b> ✦" "<b>DOKTOR AKAUN</b>" "━━━━━━━━━━━━━━━━" "$body" "Masalah: $DOK_BAD | Amaran: $DOK_WARN")"
+}
+t_doktor() {
+    local p l tag col mark yn rc
+    dok_scan
+    while true; do
+        clear; echo ""
+        kn_top; kn_title "DOKTOR AKAUN"; kn_mid
+        for l in "${DOK_L[@]}"; do
+            tag=${l%%|*}
+            case "$tag" in OK) col="$GR"; mark="✔";; WARN) col="$YL"; mark="!";; *) col="$RD"; mark="✘";; esac
+            printf '%b│%b %b%s%b %s\n' "$COLOR1" "$NC" "$col" "$mark" "$NC" "${l#*|}"
+        done
+        kn_mid
+        if [ "$DOK_BAD" -eq 0 ] && [ "$DOK_WARN" -eq 0 ]; then printf '%b│%b %bSemua sihat.%b\n' "$COLOR1" "$NC" "$GR" "$NC"
+        else printf '%b│%b Masalah: %s   Amaran: %s\n' "$COLOR1" "$NC" "$DOK_BAD" "$DOK_WARN"; fi
+        kn_mid
+        kn_item1 "01" "IMBAS SEMULA"
+        kn_item1 "02" "BAIKI YANG SELAMAT (SSH hantu, fail yatim)"
+        kn_item1 "03" "HANTAR LAPORAN KE TELEGRAM"
+        kn_item1 "00" "KEMBALI"
+        kn_foot; echo ""
+        read -rp " Pilih : " p
+        case "$p" in
+            1|01) dok_scan ;;
+            2|02)
+                if [ "${#DOK_GHOST[@]}" -eq 0 ] && [ "${#DOK_ORPH[@]}" -eq 0 ]; then echo -e " ${YL}Tiada yang perlu dibaiki secara selamat.${NC}"; sleep 2; continue; fi
+                read -rp " Buang ${#DOK_GHOST[@]} baris SSH hantu dan ${#DOK_ORPH[@]} fail yatim? (y/n): " yn
+                [ "$yn" = y ] || [ "$yn" = Y ] || continue
+                dok_fix; echo -e " ${GR}Dibaiki: ${DOK_FIXED}.${NC}"; sleep 2; dok_scan ;;
+            3|03)
+                dok_tg; rc=$?
+                if [ "$rc" -eq 0 ]; then echo -e " ${GR}Dihantar.${NC}"; else echo -e " ${RD}Telegram belum disetkan.${NC}"; fi
+                sleep 2 ;;
+            0|00|x|X) return ;;
+        esac
+    done
+}
+
+# ---------- notis umum pada kad baki ----------
+# Satu notis (cth selenggara server) dipaparkan pada semua kad baki pelanggan. Format: TARIKH_AKHIR<TAB>TEKS ("-" = kekal)
+UMUM_F="$KDIR/kad.umum"
+umum_get() {   # cetak teks notis kalau masih sah
+    local l ut txt
+    [ -s "$UMUM_F" ] || return 1
+    l=$(head -n1 "$UMUM_F")
+    ut=${l%%$'\t'*}; txt=${l#*$'\t'}
+    [ -n "$txt" ] && [ "$txt" != "$l" ] || return 1
+    if [ "$ut" != "-" ]; then
+        kn_isdate "$ut" || return 1
+        [[ "$ut" < "$(date +%F)" ]] && return 1
+    fi
+    printf '%s' "$txt"
+}
+umum_set() {   # TEKS HARI (0 = kekal)
+    local txt nd="$2" ut="-"
+    txt=$(printf '%s' "$1" | tr -d '\000-\037' | cut -c1-160)
+    [ -n "$txt" ] || return 1
+    [[ "$nd" =~ ^[0-9]{1,3}$ ]] || return 1
+    [ "$nd" -gt 0 ] && ut=$(date -d "+$nd days" +%F)
+    mkdir -p "$KDIR" 2>/dev/null
+    printf '%s\t%s\n' "$ut" "$txt" > "$UMUM_F"
+}
+
 # ---------- mod cron ----------
 if [ "$1" = "remind" ]; then
     remind_send
@@ -1729,6 +3256,30 @@ if [ "$1" = "masa" ]; then
     masa_run
     exit 0
 fi
+if [ "$1" = "kad" ]; then
+    kad_gen
+    exit 0
+fi
+if [ "$1" = "tangguh" ]; then
+    tg_auto
+    exit 0
+fi
+if [ "$1" = "senyap" ]; then
+    senyap_rekod
+    exit 0
+fi
+if [ "$1" = "kuota" ]; then
+    kuota_run
+    exit 0
+fi
+if [ "$1" = "tidur" ]; then
+    tidur_rekod
+    exit 0
+fi
+if [ "$1" = "arkib" ]; then
+    arkib_snap
+    exit 0
+fi
 if [ "$1" = "loginalert" ]; then
     login_alert "$2"
     exit 0
@@ -1744,6 +3295,12 @@ while true; do
     [ -f "$LAPOR_CRON" ] && ps="${GR}ON${NC}" || ps="${RD}OFF${NC}"
     [ -f "$REBOOT_CRON" ] && rbs="${GR}ON${NC}" || rbs="${RD}OFF${NC}"
     [ -f "$SIJIL_CRON" ] && sjs="${GR}ON${NC}" || sjs="${RD}OFF${NC}"
+    [ -f "$KAD_CRON" ] && kds="${GR}ON${NC}" || kds="${RD}OFF${NC}"
+    tgn=$(tg_count); [ "${tgn:-0}" -gt 0 ] && tgs="${YL}${tgn}${NC}" || tgs=""
+    [ -f "$SENYAP_CRON" ] && sns="${GR}ON${NC}" || sns="${RD}OFF${NC}"
+    [ -f "$KUOTA_CRON" ] && kqs="${GR}ON${NC}" || kqs="${RD}OFF${NC}"
+    [ -f "$TIDUR_CRON" ] && tds="${GR}ON${NC}" || tds="${RD}OFF${NC}"
+    [ -f "$ARKIB_CRON" ] && pls="${GR}ON${NC}" || pls="${RD}OFF${NC}"
     clear; echo ""
     kn_top; kn_title_r "TOOLS KANCIL"; kn_mid
     kn_item1 "01" "RINGKASAN AKAUN"
@@ -1763,6 +3320,14 @@ while true; do
     kn_item1 "15" "TRAFIK AKAUN (siapa guna banyak)"
     kn_item1 "16" "AKAUN DIKONGSI (banyak IP)"
     printf '%b│%b %b[%b17%b]%b SIJIL SSL & MASA %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$sjs"
+    printf '%b│%b %b[%b18%b]%b KAD BAKI PELANGGAN %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$kds"
+    printf '%b│%b %b[%b19%b]%b TANGGUH AKAUN %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$tgs"
+    printf '%b│%b %b[%b20%b]%b JAM SENYAP %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$sns"
+    printf '%b│%b %b[%b21%b]%b AMARAN KUOTA %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$kqs"
+    kn_item1 "22" "BUKU JUALAN"
+    printf '%b│%b %b[%b23%b]%b AKAUN TIDUR %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$tds"
+    printf '%b│%b %b[%b24%b]%b PULIH AKAUN (undo padam) %b\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$WH" "$NC" "$pls"
+    kn_item1 "25" "DOKTOR AKAUN"
     kn_item1 "00" "KEMBALI"
     kn_foot; echo ""
     echo -ne " ${WH}Pilih menu ${COLOR1}: ${WH}"
@@ -1786,6 +3351,14 @@ while true; do
         15) t_trafik ;;
         16) t_kongsi ;;
         17) t_sijil ;;
+        18) t_kad ;;
+        19) t_tangguh ;;
+        20) t_senyap ;;
+        21) t_kuota ;;
+        22) t_jual ;;
+        23) t_tidur ;;
+        24) t_pulih ;;
+        25) t_doktor ;;
         0|00|x|X) break ;;
     esac
 done
