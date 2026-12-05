@@ -127,6 +127,38 @@ kn_row()   { printf '%b│%b %b%-10s%b: %s%b\n' "$COLOR1" "$NC" "$COLOR1" "$1" "
 kn_item1() { printf '%b│%b %b[%b%s%b]%b %s\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$1" "$WH" "$NC" "$2"; }
 # pautan / teks panjang: baris sendiri tanpa sempadan supaya senang salin
 kn_link()  { printf '%b│ %s%b\n%b%s%b\n' "$COLOR1" "$1" "$NC" "$WH" "$2" "$NC"; }
+# Blok salin untuk Telegram: setiap link dalam backtick, tampal terus kat Telegram jadi teks mono (tap untuk salin).
+# Baca dari kotak akaun (fail log) supaya sama dengan paparan. Tak ubah fail log.
+KN_TG_ROWS='User|Domain|Had IP|Kuota|Tamat'
+KN_TG_MONO=''
+kn_tg() {
+    local f="$1" out
+    [ -s "$f" ] || return 0
+    out="$(sed 's/\x1B\[[0-9;]*m//g' "$f" | awk -v rows="$KN_TG_ROWS" -v mono="$KN_TG_MONO" '
+        /│$/ { next }
+        $0 ~ ("^│ (" rows ") ") { l=$0; sub(/^│ /,"",l); k=l; sub(/[ ]*: .*/,"",k); v=l; sub(/^[^:]*: /,"",v)
+            if (mono != "" && k ~ ("^(" mono ")$")) v="`" v "`"
+            print k ": " v; next }
+        /^│ [^:]*$/ { lab=$0; sub(/^│ /,"",lab); nx=1; next }
+        nx { gsub(/^[ \t]+|[ \t]+$/,"")
+            if ($0 ~ /^http[^ ]* +http/) { n=split($0,a,/ +/); print lab; for (i=1;i<=n;i++) print "`" a[i] "`" }
+            else if ($0 != "") printf "%s\n`%s`\n", lab, $0
+            nx=0 }
+    ')"
+    [ -n "$out" ] || return 0
+    echo ""
+    echo " SALIN KE TELEGRAM (tampal terus, jadi mono)"
+    echo " ----------------------------------------"
+    echo "$out"
+    echo ""
+}
+# satu link sahaja (paparan tapis telco)
+kn_tg1() {
+    echo ""
+    echo " SALIN KE TELEGRAM (tampal terus, jadi mono)"
+    echo " ----------------------------------------"
+    printf '%s\n`%s`\n\n' "Link $1" "$2"
+}
 # Tajuk dengan kesan warna pelangi (boleh dimatikan: menu > SETTING > tema > 13)
 kn_title_r() {
     local t="$1" n l r i k out=""
@@ -437,7 +469,9 @@ fi
 kn_link "Format OpenClash" "http://$domain:89/vless-$user.txt"
 kn_foot
 echo ""
-} | tee -a /etc/vless/akun/log-create-${user}.log
+} | tee -a /etc/vless/akun/log-create-${user}.log /tmp/.kn_tg.$$
+kn_tg /tmp/.kn_tg.$$
+rm -f /tmp/.kn_tg.$$
 mkdir -p /etc/vless/akun
 cat > /etc/vless/akun/${user} << EOF
 username=${user}
@@ -613,7 +647,9 @@ fi
 kn_link "Format OpenClash" "http://$domain:89/vless-$user.txt"
 kn_foot
 echo ""
-} | tee -a /etc/vless/akun/log-create-${user}.log
+} | tee -a /etc/vless/akun/log-create-${user}.log /tmp/.kn_tg.$$
+kn_tg /tmp/.kn_tg.$$
+rm -f /tmp/.kn_tg.$$
 systemctl restart xray > /dev/null 2>&1
 read -n 1 -s -r -p "Press any key to back on menu"
 menu
@@ -1060,6 +1096,7 @@ kn_row "User" "$user"
 kn_row "Telco" "$tname"
 kn_link "Link $tname" "$turl"
 kn_foot
+kn_tg1 "$tname" "$turl"
 echo ""
 read -n 1 -s -r -p "Press any key to back on menu"
 m-vless
@@ -1069,6 +1106,7 @@ fi
 clear
 fi
 cat /etc/vless/akun/log-create-${user}.log
+kn_tg /etc/vless/akun/log-create-${user}.log
 cat /etc/vless/akun/log-create-${user}.log > /etc/notifakun
 sed -i 's/\x1B\[1;37m//g' /etc/notifakun
 sed -i 's/\x1B\[0;96m//g' /etc/notifakun

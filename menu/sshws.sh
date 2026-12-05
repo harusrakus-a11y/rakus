@@ -148,6 +148,38 @@ kn_row()   { printf '%b│%b %b%-10s%b: %s%b\n' "$COLOR1" "$NC" "$COLOR1" "$1" "
 kn_item1() { printf '%b│%b %b[%b%s%b]%b %s\n' "$COLOR1" "$NC" "$WH" "$COLOR1" "$1" "$WH" "$NC" "$2"; }
 # pautan / teks panjang: baris sendiri tanpa sempadan supaya senang salin
 kn_link()  { printf '%b│ %s%b\n%b%s%b\n' "$COLOR1" "$1" "$NC" "$WH" "$2" "$NC"; }
+# Blok salin untuk Telegram: setiap link dalam backtick, tampal terus kat Telegram jadi teks mono (tap untuk salin).
+# Baca dari kotak akaun (fail log) supaya sama dengan paparan. Tak ubah fail log.
+KN_TG_ROWS='Username|Password|Tamat|Host|Had IP|OpenSSH|Dropbear|SSH-WS|SSH-SSL|SSL/TLS|OVPN WS|OVPN TCP|OVPN UDP|OVPN SSL|UDPGW|SlowDNS|NS|PubKey'
+KN_TG_MONO='Username|Password|Host|NS|PubKey'
+kn_tg() {
+    local f="$1" out
+    [ -s "$f" ] || return 0
+    out="$(sed 's/\x1B\[[0-9;]*m//g' "$f" | awk -v rows="$KN_TG_ROWS" -v mono="$KN_TG_MONO" '
+        /│$/ { next }
+        $0 ~ ("^│ (" rows ") ") { l=$0; sub(/^│ /,"",l); k=l; sub(/[ ]*: .*/,"",k); v=l; sub(/^[^:]*: /,"",v)
+            if (mono != "" && k ~ ("^(" mono ")$")) v="`" v "`"
+            print k ": " v; next }
+        /^│ [^:]*$/ { lab=$0; sub(/^│ /,"",lab); nx=1; next }
+        nx { gsub(/^[ \t]+|[ \t]+$/,"")
+            if ($0 ~ /^http[^ ]* +http/) { n=split($0,a,/ +/); print lab; for (i=1;i<=n;i++) print "`" a[i] "`" }
+            else if ($0 != "") printf "%s\n`%s`\n", lab, $0
+            nx=0 }
+    ')"
+    [ -n "$out" ] || return 0
+    echo ""
+    echo " SALIN KE TELEGRAM (tampal terus, jadi mono)"
+    echo " ----------------------------------------"
+    echo "$out"
+    echo ""
+}
+# satu link sahaja (paparan tapis telco)
+kn_tg1() {
+    echo ""
+    echo " SALIN KE TELEGRAM (tampal terus, jadi mono)"
+    echo " ----------------------------------------"
+    printf '%s\n`%s`\n\n' "Link $1" "$2"
+}
 # Tajuk dengan kesan warna pelangi (boleh dimatikan: menu > SETTING > tema > 13)
 kn_title_r() {
     local t="$1" n l r i k out=""
@@ -394,7 +426,9 @@ kn_link "OVPN TCP/UDP/SSL" "http://${domen}:89/tcp.ovpn  http://${domen}:89/udp.
 kn_link "Simpan config" "http://${domen}:89/ssh-${Login}.txt"
 kn_foot
 echo ""
-} | tee -a /etc/xray/sshx/akun/log-create-${Login}.log
+} | tee -a /etc/xray/sshx/akun/log-create-${Login}.log /tmp/.kn_tg.$$
+kn_tg /tmp/.kn_tg.$$
+rm -f /tmp/.kn_tg.$$
 read -n 1 -s -r -p "Press any key to back on menu"
 menu
 }
@@ -529,7 +563,9 @@ kn_link "OVPN TCP/UDP/SSL" "http://${domen}:89/tcp.ovpn  http://${domen}:89/udp.
 kn_link "Simpan config" "http://${domen}:89/ssh-${Login}.txt"
 kn_foot
 echo ""
-} | tee -a /etc/xray/sshx/akun/log-create-${Login}.log
+} | tee -a /etc/xray/sshx/akun/log-create-${Login}.log /tmp/.kn_tg.$$
+kn_tg /tmp/.kn_tg.$$
+rm -f /tmp/.kn_tg.$$
 read -n 1 -s -r -p "Press any key to back on menu"
 menu
 }
@@ -751,6 +787,7 @@ fi
 done
 Login=$(grep -E "^### " "/etc/xray/ssh" | cut -d ' ' -f 2 | sed -n "${CLIENT_NUMBER}"p)
 cat /etc/xray/sshx/akun/log-create-${Login}.log
+kn_tg /etc/xray/sshx/akun/log-create-${Login}.log
 cat /etc/xray/sshx/akun/log-create-${Login}.log > /etc/notifakun
 sed -i 's/\x1B\[1;37m//g' /etc/notifakun
 sed -i 's/\x1B\[0;96m//g' /etc/notifakun
