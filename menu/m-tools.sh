@@ -3204,7 +3204,7 @@ lagu_install() {
     local f="/tmp/lagu-panel.$$.sh" rc
     cat > "$f" <<'KANCIL_LAGU_PANEL_EOF'
 #!/bin/bash
-# lagu-panel.sh : pasang panel web untuk tukar lagu intro app Kancil
+# lagu-panel.sh : pasang panel web (v2) untuk senarai lagu intro app Kancil
 # Guna:  bash lagu-panel.sh            (pasang + ON, default port 8088)
 #        bash lagu-panel.sh off        (pasang tapi biar MATI)
 #        bash lagu-panel.sh 8088 off   (port + MATI)
@@ -3229,57 +3229,342 @@ fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 tak ada"; exit 1; }
 cat > "$D/server.py" <<'PYEOF'
 #!/usr/bin/env python3
-# Panel lagu Kancil: /lagu.json (awam, dibaca app) dan /admin (password, tukar lagu).
-import os, re, json, time, secrets, hmac, ssl, html, mimetypes, threading, urllib.request, urllib.parse
+# Panel lagu Kancil v2: /lagu.json (awam, dibaca app) dan /admin (log masuk, urus senarai lagu).
+import os, re, json, time, secrets, hmac, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
+VER = 5
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
 PASS_FILE = BASE + "/pass"
 SONG_FILE = BASE + "/lagu.json"
 FILES = BASE + "/files"
-MAX_BODY = 30 * 1024 * 1024
+MAX_UPLOAD = 30 * 1024 * 1024
+MAX_FORM = 200 * 1024
+MAX_SONGS = 40
 AUDIO = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac")
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 os.makedirs(FILES, exist_ok=True)
 lock = threading.Lock()
 fails = {}
+sessions = {}
 USE_TLS = False
 
+# ---------------------------------------------------------------- bahasa
+T = {
+    "ms": {
+        "title": "Lagu Kancil",
+        "sub": "Lagu ini keluar bila sesiapa buka app, tak kira config VLESS mana. Tukar di sini, app tukar sendiri.",
+        "pass": "Kata laluan", "login": "Masuk", "logout": "Keluar",
+        "now": "Sekarang", "on": "AKTIF", "off": "MATI", "n_songs": "lagu", "ver": "Versi",
+        "playlist": "Senarai lagu", "empty": "Belum ada lagu. Tambah di bawah.",
+        "up": "Naik", "down": "Turun", "del": "Buang", "clear": "Buang semua", "sure": "Buang semua lagu?",
+        "opts": "Tetapan", "active": "Lagu aktif", "loop": "Ulang senarai", "shuffle": "Rawak", "save": "Simpan tetapan",
+        "search": "Cari di YouTube", "search_ph": "Nama lagu atau artis", "search_btn": "Cari",
+        "results": "Hasil carian", "pick_add": "Tambah yang dipilih",
+        "no_results": "Tiada hasil, atau carian YouTube gagal. Cuba lagi atau tampal pautan.",
+        "links": "Tampal pautan", "links_ph": "Satu baris satu: pautan YouTube, pautan playlist YouTube, pautan mp3 atau nama lagu",
+        "add": "Tambah", "upload": "Upload fail lagu", "upload_btn": "Upload",
+        "yt": "YouTube", "url": "Pautan mp3", "search_t": "Carian",
+        "m_saved": "Siap disimpan. App tukar lagu sendiri dalam beberapa saat.",
+        "m_added": "lagu ditambah.", "m_none": "Tiada lagu ditambah.", "m_removed": "Lagu dibuang.",
+        "m_cleared": "Semua lagu dibuang.", "m_badfile": "Fail mesti lagu (mp3, m4a, aac, ogg, wav, flac).",
+        "m_toobig": "Fail terlalu besar (maksimum 30MB).", "m_full": "Senarai penuh (maksimum 40 lagu).",
+        "m_wrong": "Password salah.", "m_many": "Terlalu banyak cubaan salah. Tunggu 10 minit.",
+    },
+    "en": {
+        "title": "Kancil Song",
+        "sub": "This song plays when anyone opens the app, whichever VLESS config they use. Change it here and the app switches by itself.",
+        "pass": "Password", "login": "Log in", "logout": "Log out",
+        "now": "Now", "on": "ON", "off": "OFF", "n_songs": "songs", "ver": "Version",
+        "playlist": "Playlist", "empty": "No songs yet. Add some below.",
+        "up": "Up", "down": "Down", "del": "Remove", "clear": "Remove all", "sure": "Remove all songs?",
+        "opts": "Settings", "active": "Song active", "loop": "Repeat playlist", "shuffle": "Shuffle", "save": "Save settings",
+        "search": "Search YouTube", "search_ph": "Song or artist name", "search_btn": "Search",
+        "results": "Search results", "pick_add": "Add selected",
+        "no_results": "No results, or the YouTube search failed. Try again or paste a link.",
+        "links": "Paste links", "links_ph": "One per line: YouTube link, YouTube playlist link, mp3 link or a song name",
+        "add": "Add", "upload": "Upload a song file", "upload_btn": "Upload",
+        "yt": "YouTube", "url": "mp3 link", "search_t": "Search",
+        "m_saved": "Saved. The app switches song by itself in a few seconds.",
+        "m_added": "songs added.", "m_none": "No songs added.", "m_removed": "Song removed.",
+        "m_cleared": "All songs removed.", "m_badfile": "File must be a song (mp3, m4a, aac, ogg, wav, flac).",
+        "m_toobig": "File too large (30MB maximum).", "m_full": "Playlist is full (40 songs maximum).",
+        "m_wrong": "Wrong password.", "m_many": "Too many wrong attempts. Wait 10 minutes.",
+    },
+}
 
-def read_pass():
-    return open(PASS_FILE).read().strip()
+
+def esc(x):
+    return html.escape(str(x), quote=True)
 
 
-def load_song():
+# ---------------------------------------------------------------- keadaan
+def blank():
+    return {"on": False, "v": 0, "loop": True, "shuffle": False, "songs": []}
+
+
+def load():
     try:
-        return json.load(open(SONG_FILE))
+        d = json.load(open(SONG_FILE))
     except Exception:
-        return {"on": False, "v": 0, "type": "yt", "src": "", "title": "", "loop": False}
+        return blank()
+    if not isinstance(d, dict):
+        return blank()
+    songs = d.get("songs")
+    if not isinstance(songs, list):
+        songs = []
+        if d.get("src"):
+            songs = [{"type": d.get("type", "yt"), "src": d["src"], "title": d.get("title", "")}]
+    clean = []
+    for s in songs:
+        if isinstance(s, dict) and s.get("src") and s.get("type") in ("yt", "url", "search"):
+            clean.append({"type": s["type"], "src": str(s["src"])[:500], "title": str(s.get("title", ""))[:150]})
+    try:
+        v = int(d.get("v", 0))
+    except (TypeError, ValueError):
+        v = 0
+    return {"on": bool(d.get("on")), "v": v, "loop": bool(d.get("loop", True)), "shuffle": bool(d.get("shuffle", False)),
+            "songs": clean[:MAX_SONGS]}
 
 
-def save_song(d):
+def save(d):
+    d["v"] = int(d.get("v", 0)) + 1
+    out = dict(d)
+    out["ts"] = int(time.time())
+    first = d["songs"][0] if d["songs"] else {}
+    # salinan lagu pertama untuk app lama
+    out["type"] = first.get("type", "yt")
+    out["src"] = first.get("src", "")
+    out["title"] = first.get("title", "")
+    if not d["songs"]:
+        out["on"] = False
+        d["on"] = False
     tmp = SONG_FILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(d, f, ensure_ascii=False)
+        json.dump(out, f, ensure_ascii=False)
     os.replace(tmp, SONG_FILE)
+    used = set()
+    for s in d["songs"]:
+        m = re.search(r"/f/([A-Za-z0-9._-]+)$", s["src"])
+        if m:
+            used.add(m.group(1))
+    for old in os.listdir(FILES):
+        if old not in used:
+            try:
+                os.remove(os.path.join(FILES, old))
+            except OSError:
+                pass
 
 
-def yt_title(text):
-    m = re.search(r"(?:[?&]v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})", text) or re.fullmatch(r"([A-Za-z0-9_-]{11})", text)
-    if not m:
-        return ""
-    url = "https://www.youtube.com/watch?v=" + m.group(1)
+# ---------------------------------------------------------------- YouTube
+YT_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"  # kunci awam klien web YouTube
+ID_RX = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def http_get(url, timeout=8, limit=3_000_000, data=None, headers=None):
+    h = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+cb; SOCS=CAI"}
+    h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(limit).decode("utf-8", "replace")
+
+
+def yt_ctx():
+    return {"client": {"clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "en", "gl": "MY"}}
+
+
+def yt_api(endpoint, payload):
+    body = json.dumps(dict(payload, context=yt_ctx())).encode()
+    raw = http_get("https://www.youtube.com/youtubei/v1/%s?prettyPrint=false&key=%s" % (endpoint, YT_KEY), 9, 4_000_000, body,
+                   {"Content-Type": "application/json", "Origin": "https://www.youtube.com",
+                    "X-Youtube-Client-Name": "1", "X-Youtube-Client-Version": "2.20250101.00.00"})
+    return json.loads(raw)
+
+
+def ytdlp_flat(target, timeout):
+    exe = shutil.which("yt-dlp")
+    if not exe:
+        return []
     try:
-        q = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(url, safe="")
-        with urllib.request.urlopen(q, timeout=5) as r:
-            return json.load(r).get("title", "")[:120]
+        out = subprocess.run([exe, "--flat-playlist", "-J", target], capture_output=True, timeout=timeout)
+        j = json.loads(out.stdout.decode("utf-8", "replace"))
+    except Exception:
+        return []
+    res = []
+    for e in j.get("entries", []):
+        if ID_RX.match(str(e.get("id", ""))):
+            d = int(e.get("duration") or 0)
+            res.append({"id": e["id"], "title": str(e.get("title", ""))[:150], "by": str(e.get("uploader") or "")[:60],
+                        "dur": ("%d:%02d" % (d // 60, d % 60)) if d else ""})
+    return res
+
+
+def initial_data(htm):
+    m = re.search(r"var ytInitialData\s*=\s*(\{.*?\});\s*</script>", htm, re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except ValueError:
+        return None
+
+
+def walk(o, key, out):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k == key and isinstance(v, dict):
+                out.append(v)
+            else:
+                walk(v, key, out)
+    elif isinstance(o, list):
+        for v in o:
+            walk(v, key, out)
+
+
+def txt(x):
+    if not isinstance(x, dict):
+        return ""
+    if x.get("simpleText"):
+        return str(x["simpleText"])
+    r = x.get("runs")
+    if isinstance(r, list):
+        return "".join(str(i.get("text", "")) for i in r if isinstance(i, dict))
+    return ""
+
+
+def parse_videos(data, key="videoRenderer", limit=15):
+    vs = []
+    walk(data, key, vs)
+    out, seen = [], set()
+    for v in vs:
+        vid = v.get("videoId")
+        if not isinstance(vid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or vid in seen:
+            continue
+        dur = txt(v.get("lengthText"))
+        if not dur:
+            continue  # siaran langsung / tiada tempoh
+        seen.add(vid)
+        by = txt(v.get("ownerText") or v.get("shortBylineText") or v.get("longBylineText"))
+        out.append({"id": vid, "title": txt(v.get("title"))[:150] or vid, "by": by[:60], "dur": dur})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def yt_search(q, limit=15):
+    """Cari video: API dalaman YouTube, kemudian halaman carian, kemudian yt-dlp kalau ada."""
+    q = q.strip()[:120]
+    if not q:
+        return []
+    try:
+        vs = parse_videos(yt_api("search", {"query": q, "params": "EgIQAQ=="}), "videoRenderer", limit)
+        if vs:
+            return vs
+    except Exception:
+        pass
+    try:
+        u = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(q) + "&sp=EgIQAQ%3D%3D&hl=en"
+        d = initial_data(http_get(u))
+        vs = parse_videos(d, "videoRenderer", limit) if d else []
+        if vs:
+            return vs
+    except Exception:
+        pass
+    return ytdlp_flat("ytsearch%d:%s" % (limit, q), 40)[:limit]
+
+
+def yt_playlist(lid, limit=50):
+    try:
+        vs = parse_videos(yt_api("browse", {"browseId": "VL" + lid}), "playlistVideoRenderer", limit)
+        if vs:
+            return vs
+    except Exception:
+        pass
+    try:
+        d = initial_data(http_get("https://www.youtube.com/playlist?list=" + urllib.parse.quote(lid) + "&hl=en"))
+        vs = parse_videos(d, "playlistVideoRenderer", limit) if d else []
+        if vs:
+            return vs
+    except Exception:
+        pass
+    return ytdlp_flat("https://www.youtube.com/playlist?list=" + lid, 60)[:limit]
+
+
+def yt_title(vid):
+    try:
+        q = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote("https://www.youtube.com/watch?v=" + vid, safe="")
+        return json.loads(http_get(q, 5, 100000)).get("title", "")[:150]
     except Exception:
         return ""
 
 
+YT_ID = re.compile(r"(?:[?&]v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})")
+
+
+def classify(line):
+    s = line.strip()
+    if not s:
+        return None
+    m = YT_ID.search(s)
+    if m:
+        return ("yt", m.group(1))
+    if "youtu" in s:
+        p = re.search(r"[?&]list=([A-Za-z0-9_-]{10,})", s)
+        if p:
+            return ("pl", p.group(1))
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", s) and re.search(r"[0-9_-]", s):
+        return ("yt", s)
+    if s.startswith(("http://", "https://")):
+        return ("url", s)
+    return ("q", s)
+
+
+def name_of_url(u):
+    p = urllib.parse.unquote(urllib.parse.urlparse(u).path.rsplit("/", 1)[-1])
+    return os.path.splitext(p)[0][:80] or "Lagu"
+
+
+def songs_from_lines(text, room):
+    """Tukar baris pautan / nama kepada senarai lagu (paling banyak [room])."""
+    items = []
+    for line in text.splitlines()[:30]:
+        c = classify(line)
+        if c:
+            items.append(c)
+    out = []
+    with ThreadPoolExecutor(6) as ex:
+        futs = []
+        for kind, val in items:
+            if kind == "yt":
+                futs.append(("yt", val, ex.submit(yt_title, val)))
+            elif kind == "pl":
+                futs.append(("pl", val, ex.submit(yt_playlist, val)))
+            elif kind == "q":
+                futs.append(("q", val, ex.submit(yt_search, val, 1)))
+            else:
+                futs.append(("url", val, None))
+        for kind, val, fut in futs:
+            if kind == "yt":
+                out.append({"type": "yt", "src": val, "title": fut.result() or val})
+            elif kind == "pl":
+                for v in fut.result():
+                    out.append({"type": "yt", "src": v["id"], "title": v["title"]})
+            elif kind == "q":
+                r = fut.result()
+                if r:
+                    out.append({"type": "yt", "src": r[0]["id"], "title": r[0]["title"]})
+            else:
+                out.append({"type": "url", "src": val, "title": name_of_url(val)})
+    return out[:room]
+
+
+# ---------------------------------------------------------------- borang
 def parse_form(ct, body):
     if ct.startswith("multipart/form-data"):
         msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ct.encode() + b"\r\n\r\n" + body)
@@ -3290,51 +3575,147 @@ def parse_form(ct, body):
                 continue
             fn = part.get_filename()
             data = part.get_payload(decode=True) or b""
-            out[name] = (fn, data) if fn is not None else data.decode("utf-8", "replace")
+            val = (fn, data) if fn is not None else data.decode("utf-8", "replace")
+            out.setdefault(name, []).append(val)
         return out
-    q = urllib.parse.parse_qs(body.decode("utf-8", "replace"))
-    return {k: v[0] for k, v in q.items()}
+    q = urllib.parse.parse_qs(body.decode("utf-8", "replace"), keep_blank_values=True)
+    return {k: list(v) for k, v in q.items()}
 
 
-def page(msg=""):
-    s = load_song()
-    e = lambda x: html.escape(str(x), quote=True)
-    jenis = s.get("type", "yt")
-    opt = lambda v, t: '<option value="%s"%s>%s</option>' % (v, " selected" if jenis == v else "", t)
-    note = ('<p class="m">%s</p>' % e(msg)) if msg else ""
-    return """<!doctype html><html lang="ms"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Lagu Kancil</title>
-<style>body{margin:0;background:#0b0805;color:#ffd9a0;font:16px/1.5 system-ui,sans-serif}
-main{max-width:520px;margin:0 auto;padding:20px}h1{font-size:22px;color:#ffb347;margin:0 0 4px}
-.s{color:#c79a57;font-size:14px;margin:0 0 16px}label{display:block;margin:14px 0 4px;color:#c79a57;font-size:14px}
-input,select{width:100%%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #4a3418;background:#181108;color:#ffd9a0;font-size:16px}
-.c{display:flex;gap:10px;align-items:center;margin-top:14px}.c input{width:auto}
-button{margin-top:20px;width:100%%;padding:14px;border:0;border-radius:12px;background:#ffb347;color:#0b0805;font-size:17px;font-weight:700}
-.m{background:#2a1d0e;border:1px solid #8a6a3a;padding:10px 12px;border-radius:10px}
-.n{margin-top:18px;padding:12px;border:1px dashed #4a3418;border-radius:10px;font-size:14px;color:#c79a57;word-break:break-all}</style></head><body><main>
-<h1>Lagu Kancil</h1><p class="s">Lagu ini keluar bila sesiapa buka app, tak kira config VLESS mana.</p>%s
-<form method="post" action="/admin" enctype="multipart/form-data">
-<label>Password</label><input type="password" name="password" autocomplete="current-password" required>
-<label>Jenis</label><select name="jenis">%s%s%s</select>
-<label>Pautan YouTube / kata carian / pautan mp3</label><input name="nilai" value="%s" placeholder="https://youtu.be/... atau nama lagu">
-<label>Tajuk (kosong = auto untuk YouTube)</label><input name="tajuk" value="%s">
-<label>Atau upload fail lagu (mp3, m4a...) dari phone</label><input type="file" name="fail" accept="audio/*">
-<div class="c"><input type="checkbox" id="a" name="aktif" value="1"%s><label for="a" style="margin:0">Lagu aktif</label></div>
-<div class="c"><input type="checkbox" id="u" name="ulang" value="1"%s><label for="u" style="margin:0">Ulang lagu sama</label></div>
-<button type="submit">Simpan</button></form>
-<div class="n">Sekarang: %s | %s | %s<br>Versi %s</div></main></body></html>""" % (
-        note, opt("yt", "YouTube (pautan / ID)"), opt("search", "Cari di YouTube"), opt("url", "Pautan mp3 terus"),
-        e(s.get("src", "")), e(s.get("title", "")), " checked" if s.get("on") else "", " checked" if s.get("loop") else "",
-        "AKTIF" if s.get("on") else "MATI", e(s.get("type", "")), e(s.get("title") or s.get("src") or "-"), e(s.get("v", 0)))
+def one(f, k, d=""):
+    v = f.get(k)
+    return v[0] if v else d
 
 
+# ---------------------------------------------------------------- HTML
+CSS = """body{margin:0;background:#0b0805;color:#ffd9a0;font:16px/1.5 system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px}h1{font-size:22px;color:#ffb347;margin:0}
+h2{font-size:17px;color:#ffb347;margin:22px 0 8px}.s{color:#c79a57;font-size:14px;margin:4px 0 0}
+.card{background:#181108;border:1px solid #4a3418;border-radius:12px;padding:12px;margin-top:10px}
+input[type=text],input[type=password],textarea,input[type=file]{width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #4a3418;background:#120d06;color:#ffd9a0;font-size:16px}
+textarea{min-height:110px}button{padding:11px 14px;border:0;border-radius:10px;background:#ffb347;color:#0b0805;font-size:15px;font-weight:700;margin-top:10px}
+button.x{background:#6b2a1a;color:#ffd9a0;margin:0}button.g{background:#2b1e0f;color:#ffd9a0;border:1px solid #4a3418;margin:0;padding:8px 11px}
+.r{display:flex;gap:8px;align-items:center;padding:8px 0;border-top:1px solid #2b1e0f}.r:first-child{border-top:0}
+.i{width:24px;color:#c79a57}.t{flex:1;min-width:0}.t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.t small{color:#c79a57}.b{display:flex;gap:6px}.m{background:#2a1d0e;border:1px solid #8a6a3a;padding:10px 12px;border-radius:10px;margin-top:12px}
+.lg{float:right;font-size:14px}.lg a{color:#c79a57;text-decoration:none;margin-left:10px}
+img{width:64px;height:48px;border-radius:6px;object-fit:cover;background:#2b1e0f}label.c{display:flex;gap:10px;align-items:center;margin:8px 0}
+label.c input{width:20px;height:20px}.row2{display:flex;gap:8px}.row2 input{flex:1}.row2 button{margin-top:0}"""
+
+
+def page(lang, body, authed=False):
+    t = T[lang]
+    other = "en" if lang == "ms" else "ms"
+    top = '<div class="lg"><a href="/admin?l=%s">%s</a>%s</div>' % (
+        other, "English" if lang == "ms" else "Bahasa Melayu",
+        ('<a href="/logout">%s</a>' % esc(t["logout"])) if authed else "")
+    return ('<!doctype html><html lang="%s"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><style>%s</style></head>'
+            '<body><main>%s<h1>%s</h1><p class="s">%s</p>%s</main></body></html>') % (
+        lang, esc(t["title"]), CSS, top, esc(t["title"]), esc(t["sub"]), body)
+
+
+def msg_text(lang, code, n):
+    t = T[lang]
+    if code == "added":
+        return "%s %s" % (n, t["m_added"])
+    return t.get("m_" + code, "")
+
+
+def login_html(lang, m=""):
+    t = T[lang]
+    return page(lang, ('<div class="m">%s</div>' % esc(m) if m else "") +
+                '<form class="card" method="post" action="/login"><label>%s</label>'
+                '<input type="password" name="password" autocomplete="current-password" required autofocus>'
+                '<button type="submit">%s</button></form>' % (esc(t["pass"]), esc(t["login"])))
+
+
+def kind_label(lang, s):
+    t = T[lang]
+    return {"yt": t["yt"], "url": t["url"], "search": t["search_t"]}.get(s["type"], s["type"])
+
+
+def dash_html(lang, st, q="", results=None, m=""):
+    t = T[lang]
+    h = []
+    if m:
+        h.append('<div class="m">%s</div>' % esc(m))
+    h.append('<div class="card"><b>%s:</b> %s &middot; %d %s &middot; %s %d</div>' % (
+        esc(t["now"]), esc(t["on"] if st["on"] and st["songs"] else t["off"]), len(st["songs"]), esc(t["n_songs"]),
+        esc(t["ver"]), st["v"]))
+    # senarai
+    h.append("<h2>%s</h2>" % esc(t["playlist"]))
+    h.append('<form class="card" method="post" action="/do"><input type="hidden" name="flags" value="1">')
+    if not st["songs"]:
+        h.append('<p class="s">%s</p>' % esc(t["empty"]))
+    for i, s in enumerate(st["songs"]):
+        label = s["title"] or s["src"]
+        h.append('<div class="r"><div class="i">%d</div><div class="t"><b>%s</b><small>%s</small></div><div class="b">'
+                 '<button class="g" name="a" value="up:%d" title="%s">&uarr;</button>'
+                 '<button class="g" name="a" value="down:%d" title="%s">&darr;</button>'
+                 '<button class="x" name="a" value="del:%d">%s</button></div></div>' % (
+                     i + 1, esc(label), esc(kind_label(lang, s)), i, esc(t["up"]), i, esc(t["down"]), i, esc(t["del"])))
+    h.append('<label class="c"><input type="checkbox" name="aktif" value="1"%s>%s</label>' % (" checked" if st["on"] else "", esc(t["active"])))
+    h.append('<label class="c"><input type="checkbox" name="ulang" value="1"%s>%s</label>' % (" checked" if st["loop"] else "", esc(t["loop"])))
+    h.append('<label class="c"><input type="checkbox" name="rawak" value="1"%s>%s</label>' % (" checked" if st["shuffle"] else "", esc(t["shuffle"])))
+    h.append('<button type="submit" name="a" value="set">%s</button> ' % esc(t["save"]))
+    if st["songs"]:
+        h.append('<button class="x" style="margin-top:10px" type="submit" name="a" value="clear" onclick="return confirm(\'%s\')">%s</button>' % (
+            esc(t["sure"]).replace("'", ""), esc(t["clear"])))
+    h.append("</form>")
+    # cari
+    h.append("<h2>%s</h2>" % esc(t["search"]))
+    h.append('<form class="card" method="get" action="/admin"><div class="row2"><input type="text" name="q" value="%s" placeholder="%s">'
+             '<button type="submit">%s</button></div></form>' % (esc(q), esc(t["search_ph"]), esc(t["search_btn"])))
+    if q:
+        h.append("<h2>%s</h2>" % esc(t["results"]))
+        if not results:
+            h.append('<div class="card s">%s</div>' % esc(t["no_results"]))
+        else:
+            h.append('<form class="card" method="post" action="/do"><input type="hidden" name="a" value="add">')
+            for v in results:
+                h.append('<label class="r"><input type="checkbox" name="pick" value="%s" style="width:22px;height:22px">'
+                         '<img loading="lazy" src="https://i.ytimg.com/vi/%s/default.jpg" alt=""><span class="t"><b>%s</b>'
+                         '<small>%s &middot; %s</small></span><input type="hidden" name="t_%s" value="%s"></label>' % (
+                             esc(v["id"]), esc(v["id"]), esc(v["title"]), esc(v["by"]), esc(v["dur"]), esc(v["id"]), esc(v["title"])))
+            h.append('<button type="submit">%s</button></form>' % esc(t["pick_add"]))
+    # pautan
+    h.append("<h2>%s</h2>" % esc(t["links"]))
+    h.append('<form class="card" method="post" action="/do"><input type="hidden" name="a" value="addlinks">'
+             '<textarea name="links" placeholder="%s"></textarea><button type="submit">%s</button></form>' % (esc(t["links_ph"]), esc(t["add"])))
+    # upload
+    h.append("<h2>%s</h2>" % esc(t["upload"]))
+    h.append('<form class="card" method="post" action="/do" enctype="multipart/form-data"><input type="hidden" name="a" value="upload">'
+             '<input type="file" name="fail" accept="audio/*" required><button type="submit">%s</button></form>' % esc(t["upload_btn"]))
+    return page(lang, "".join(h), True)
+
+
+# ---------------------------------------------------------------- pelayan
 class H(BaseHTTPRequestHandler):
     server_version = "kl"
+    timeout = 60
 
     def log_message(self, *a):
         pass
 
-    def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None):
+    def _cookies(self):
+        try:
+            return SimpleCookie(self.headers.get("Cookie", ""))
+        except Exception:
+            return SimpleCookie()
+
+    def _lang(self):
+        l = self._cookies().get("l")
+        return l.value if l and l.value in T else "ms"
+
+    def _authed(self):
+        c = self._cookies().get("kl")
+        if not c:
+            return False
+        exp = sessions.get(c.value)
+        return bool(exp and exp > time.time())
+
+    def _send(self, code, body, ctype="text/html; charset=utf-8", extra=None, cookies=None):
         if isinstance(body, str):
             body = body.encode()
         self.send_response(code)
@@ -3343,23 +3724,62 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
+        for ck in (cookies or []):
+            self.send_header("Set-Cookie", ck)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def _redirect(self, loc, cookies=None):
+        self._send(303, "", extra={"Location": loc}, cookies=cookies)
+
+    def _ck(self, name, val, age=43200):
+        s = "%s=%s; Path=/; Max-Age=%d; SameSite=Strict; HttpOnly" % (name, val, age)
+        return s + ("; Secure" if USE_TLS else "")
 
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
-        path = urllib.parse.urlparse(self.path).path
+        u = urllib.parse.urlparse(self.path)
+        path = u.path
+        qs = urllib.parse.parse_qs(u.query)
         if path == "/lagu.json":
-            self._send(200, json.dumps(load_song(), ensure_ascii=False), "application/json", {"Access-Control-Allow-Origin": "*"})
-        elif path in ("/", "/admin"):
-            self._send(200, page())
-        elif path.startswith("/f/"):
-            self._file(path[3:])
-        else:
-            self._send(404, "tiada")
+            d = json.dumps(self._public(), ensure_ascii=False)
+            return self._send(200, d, "application/json", {"Access-Control-Allow-Origin": "*"})
+        if path.startswith("/f/"):
+            return self._file(path[3:])
+        if path == "/logout":
+            c = self._cookies().get("kl")
+            if c:
+                sessions.pop(c.value, None)
+            return self._redirect("/admin", [self._ck("kl", "", 0)])
+        if path in ("/", "/admin"):
+            lang = self._lang()
+            cks = []
+            if qs.get("l") and qs["l"][0] in T:
+                lang = qs["l"][0]
+                cks.append(self._ck("l", lang, 31536000))
+            if not self._authed():
+                return self._send(200, login_html(lang), cookies=cks)
+            q = (qs.get("q") or [""])[0].strip()[:100]
+            results = yt_search(q) if q else None
+            m = ""
+            if qs.get("m"):
+                n = (qs.get("n") or ["0"])[0]
+                m = msg_text(lang, qs["m"][0], n if n.isdigit() else "0")
+            with lock:
+                st = load()
+            return self._send(200, dash_html(lang, st, q, results, m), cookies=cks)
+        self._send(404, "tiada")
+
+    def _public(self):
+        try:
+            return json.load(open(SONG_FILE))
+        except Exception:
+            d = blank()
+            d.update(type="yt", src="", title="")
+            return d
 
     def _file(self, name):
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", name):
@@ -3390,6 +3810,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", mimetypes.guess_type(p)[0] or "audio/mpeg")
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "public, max-age=86400")
         self.send_header("Content-Length", str(end - start + 1))
         if code == 206:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
@@ -3406,75 +3827,140 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
+    def _body(self, limit):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = 0
+        if n <= 0 or n > limit:
+            return None
+        return self.rfile.read(n)
+
     def do_POST(self):
-        if urllib.parse.urlparse(self.path).path != "/admin":
+        path = urllib.parse.urlparse(self.path).path
+        lang = self._lang()
+        if path == "/login":
+            return self._login(lang)
+        if path != "/do":
             return self._send(404, "tiada")
+        if not self._authed():
+            return self._redirect("/admin")
+        ct = self.headers.get("Content-Type", "")
+        body = self._body(MAX_UPLOAD if ct.startswith("multipart/") else MAX_FORM)
+        if body is None:
+            return self._redirect("/admin?m=toobig")
+        f = parse_form(ct, body)
+        a = one(f, "a")
+        with lock:
+            st = load()
+            code, n = self._act(st, f, a)
+            save(st)
+        self._redirect("/admin?m=%s&n=%d" % (code, n))
+
+    def _login(self, lang):
         ip = self.client_address[0]
         now = time.time()
         with lock:
             recent = [t for t in fails.get(ip, []) if now - t < 600]
             fails[ip] = recent
-            if len(recent) >= 5:
-                return self._send(429, page("Terlalu banyak cubaan salah. Tunggu 10 minit."))
+            blocked = len(recent) >= 5
+        if blocked:
+            return self._send(429, login_html(lang, T[lang]["m_many"]))
+        body = self._body(MAX_FORM)
+        f = parse_form(self.headers.get("Content-Type", ""), body or b"")
+        pw = one(f, "password")
         try:
-            n = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            n = 0
-        if n <= 0 or n > MAX_BODY:
-            return self._send(413, page("Fail terlalu besar (maksimum 30MB)."))
-        f = parse_form(self.headers.get("Content-Type", ""), self.rfile.read(n))
-        if not hmac.compare_digest(str(f.get("password", "")).encode(), read_pass().encode()):
+            real = open(PASS_FILE).read().strip()
+        except OSError:
+            real = ""
+        if not real or not hmac.compare_digest(pw.encode(), real.encode()):
             with lock:
                 fails.setdefault(ip, []).append(now)
             time.sleep(1.5)
-            return self._send(403, page("Password salah."))
-        jenis = str(f.get("jenis", "yt"))
-        if jenis not in ("yt", "search", "url"):
-            jenis = "yt"
-        nilai = str(f.get("nilai", "")).strip()
-        tajuk = str(f.get("tajuk", "")).strip()[:120]
-        up = f.get("fail")
-        if isinstance(up, tuple) and up[1]:
-            fn, data = up
-            ext = os.path.splitext(fn or "")[1].lower()
-            if ext not in AUDIO:
-                return self._send(400, page("Fail mesti lagu (mp3, m4a, aac, ogg, wav, flac)."))
-            name = secrets.token_hex(6) + ext
-            with open(os.path.join(FILES, name), "wb") as w:
-                w.write(data)
-            for old in os.listdir(FILES):
-                if old != name:
-                    try:
-                        os.remove(os.path.join(FILES, old))
-                    except OSError:
-                        pass
-            host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT)
-            nilai = "%s://%s/f/%s" % ("https" if USE_TLS else "http", host, name)
-            jenis = "url"
-            if not tajuk:
-                tajuk = os.path.splitext(fn or "Lagu")[0][:60]
-        aktif = f.get("aktif") == "1"
-        if aktif and not nilai:
-            return self._send(400, page("Isi pautan / kata carian dulu, atau upload fail."))
-        if jenis == "url" and aktif and not nilai.startswith("http"):
-            return self._send(400, page("Pautan mp3 mesti bermula dengan http."))
-        if jenis == "yt" and nilai and not tajuk:
-            tajuk = yt_title(nilai)
-        s = load_song()
-        s.update(on=aktif, type=jenis, src=nilai, title=tajuk, loop=(f.get("ulang") == "1"), v=int(s.get("v", 0)) + 1, ts=int(now))
-        save_song(s)
-        self._send(200, page("Siap disimpan. Lagu baru keluar bila app dibuka lagi."))
+            return self._send(403, login_html(lang, T[lang]["m_wrong"]))
+        tok = secrets.token_hex(24)
+        with lock:
+            for k in [k for k, v in sessions.items() if v < now]:
+                sessions.pop(k, None)
+            sessions[tok] = now + 43200
+        self._redirect("/admin", [self._ck("kl", tok)])
+
+    def _act(self, st, f, a):
+        """Ubah [st] ikut tindakan [a]. Pulangkan (kod mesej, bilangan)."""
+        if one(f, "flags"):
+            st["on"] = one(f, "aktif") == "1"
+            st["loop"] = one(f, "ulang") == "1"
+            st["shuffle"] = one(f, "rawak") == "1"
+        songs = st["songs"]
+        code, n = "saved", 0
+        if ":" in a:
+            op, _, idx = a.partition(":")
+            try:
+                i = int(idx)
+            except ValueError:
+                i = -1
+            if 0 <= i < len(songs):
+                if op == "del":
+                    songs.pop(i)
+                    code = "removed"
+                elif op == "up" and i > 0:
+                    songs[i - 1], songs[i] = songs[i], songs[i - 1]
+                elif op == "down" and i < len(songs) - 1:
+                    songs[i + 1], songs[i] = songs[i], songs[i + 1]
+        elif a == "clear":
+            songs.clear()
+            code = "cleared"
+        elif a in ("add", "addlinks", "upload"):
+            room = MAX_SONGS - len(songs)
+            new = []
+            if room <= 0:
+                return "full", 0
+            if a == "add":
+                for vid in f.get("pick", [])[:room]:
+                    if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                        new.append({"type": "yt", "src": vid, "title": one(f, "t_" + vid)[:150] or vid})
+            elif a == "addlinks":
+                new = songs_from_lines(one(f, "links"), room)
+            else:
+                up = f.get("fail", [None])[0]
+                if not isinstance(up, tuple) or not up[1]:
+                    return "none", 0
+                fn, data = up
+                ext = os.path.splitext(fn or "")[1].lower()
+                if ext not in AUDIO:
+                    return "badfile", 0
+                name = secrets.token_hex(6) + ext
+                with open(os.path.join(FILES, name), "wb") as w:
+                    w.write(data)
+                host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT)
+                new = [{"type": "url", "src": "%s://%s/f/%s" % ("https" if USE_TLS else "http", host, name),
+                        "title": os.path.splitext(fn or "Lagu")[0][:80]}]
+            have = {(s["type"], s["src"]) for s in songs}
+            added = [s for s in new if (s["type"], s["src"]) not in have]
+            if not songs and added:
+                st["on"] = True  # lagu pertama: terus aktif
+            songs.extend(added)
+            code, n = ("added", len(added)) if added else ("none", 0)
+        st["songs"] = songs[:MAX_SONGS]
+        return code, n
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        pass
 
 
 def main():
     global USE_TLS
-    httpd = ThreadingHTTPServer(("0.0.0.0", PORT), H)
+    httpd = Server(("0.0.0.0", PORT), H)
     crt, key = "/etc/xray/xray.crt", "/etc/xray/xray.key"
     if os.path.exists(crt) and os.path.exists(key):
         try:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(crt, key)
-            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+            httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
             USE_TLS = True
         except Exception as ex:
             print("TLS tak boleh dipakai, guna http:", ex, flush=True)
@@ -3482,13 +3968,15 @@ def main():
         open(BASE + "/mode", "w").write("https" if USE_TLS else "http")
     except Exception:
         pass
-    print("panel lagu jalan, port", PORT, "tls" if USE_TLS else "http", flush=True)
+    print("panel lagu v%d jalan, port %d %s" % (VER, PORT, "tls" if USE_TLS else "http"), flush=True)
     httpd.serve_forever()
 
 
-main()
+if __name__ == "__main__":
+    main()
 PYEOF
 chmod 700 "$D/server.py"
+echo 5 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -3528,7 +4016,9 @@ fw_close() {
 song_line() {
   python3 -c 'import json,sys
 s=json.load(open(sys.argv[1]))
-print("%s | %s | %s | v%s" % ("AKTIF" if s.get("on") else "MATI", s.get("title") or s.get("src") or "-", s.get("type",""), s.get("v",0)))' "$D/lagu.json" 2>/dev/null || echo "belum ditetapkan lagi"
+l=s.get("list") or ([{"title":s.get("title"),"src":s.get("src")}] if s.get("src") else [])
+t=(l[0].get("title") or l[0].get("src") or "-") if l else "-"
+print("%s | %d lagu | %s | v%s" % ("AKTIF" if s.get("on") and l else "MATI", len(l), t, s.get("v",0)))' "$D/lagu.json" 2>/dev/null || echo "belum ditetapkan lagi"
 }
 
 show() {
@@ -3695,8 +4185,8 @@ KANCIL_LAGU_PANEL_EOF
 }
 t_lagu() {
     local p out l pw y was
-    # panel versi lama (tiada arahan "lagu show"): kemas kini senyap, kekalkan ON/OFF dan password
-    if lagu_pasang_ok && /usr/local/bin/lagu show 2>&1 | grep -q '^Guna:'; then
+    # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "5" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
