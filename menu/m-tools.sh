@@ -3237,7 +3237,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 6
+VER = 7
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
@@ -3265,7 +3265,7 @@ T = {
         "now": "Sekarang", "on": "AKTIF", "off": "MATI", "n_songs": "lagu", "ver": "Versi",
         "playlist": "Senarai lagu", "empty": "Belum ada lagu. Tambah di bawah.",
         "up": "Naik", "down": "Turun", "del": "Buang", "clear": "Buang semua", "sure": "Buang semua lagu?",
-        "opts": "Tetapan", "active": "Lagu aktif", "loop": "Ulang senarai", "shuffle": "Rawak", "save": "Simpan tetapan",
+        "opts": "Tetapan", "active": "Lagu aktif", "loop": "Ulang senarai", "shuffle": "Rawak", "dl": "Muat turun dulu (tak patah, tapi lambat mula)", "save": "Simpan tetapan",
         "search": "Cari di YouTube", "search_ph": "Nama lagu atau artis", "search_btn": "Cari",
         "results": "Hasil carian", "pick_add": "Tambah yang dipilih",
         "no_results": "Tiada hasil, atau carian YouTube gagal. Cuba lagi atau tampal pautan.",
@@ -3285,7 +3285,7 @@ T = {
         "now": "Now", "on": "ON", "off": "OFF", "n_songs": "songs", "ver": "Version",
         "playlist": "Playlist", "empty": "No songs yet. Add some below.",
         "up": "Up", "down": "Down", "del": "Remove", "clear": "Remove all", "sure": "Remove all songs?",
-        "opts": "Settings", "active": "Song active", "loop": "Repeat playlist", "shuffle": "Shuffle", "save": "Save settings",
+        "opts": "Settings", "active": "Song active", "loop": "Repeat playlist", "shuffle": "Shuffle", "dl": "Download first (no stutter, slower start)", "save": "Save settings",
         "search": "Search YouTube", "search_ph": "Song or artist name", "search_btn": "Search",
         "results": "Search results", "pick_add": "Add selected",
         "no_results": "No results, or the YouTube search failed. Try again or paste a link.",
@@ -3307,7 +3307,7 @@ def esc(x):
 
 # ---------------------------------------------------------------- keadaan
 def blank():
-    return {"on": False, "v": 0, "loop": True, "shuffle": False, "songs": []}
+    return {"on": False, "v": 0, "loop": True, "shuffle": False, "dl": False, "songs": []}
 
 
 def load():
@@ -3331,7 +3331,7 @@ def load():
     except (TypeError, ValueError):
         v = 0
     return {"on": bool(d.get("on")), "v": v, "loop": bool(d.get("loop", True)), "shuffle": bool(d.get("shuffle", False)),
-            "songs": clean[:MAX_SONGS]}
+            "dl": bool(d.get("dl", False)), "songs": clean[:MAX_SONGS]}
 
 
 def save(d):
@@ -3659,6 +3659,7 @@ def dash_html(lang, st, q="", results=None, m=""):
     h.append('<label class="c"><input type="checkbox" name="aktif" value="1"%s>%s</label>' % (" checked" if st["on"] else "", esc(t["active"])))
     h.append('<label class="c"><input type="checkbox" name="ulang" value="1"%s>%s</label>' % (" checked" if st["loop"] else "", esc(t["loop"])))
     h.append('<label class="c"><input type="checkbox" name="rawak" value="1"%s>%s</label>' % (" checked" if st["shuffle"] else "", esc(t["shuffle"])))
+    h.append('<label class="c"><input type="checkbox" name="muat" value="1"%s>%s</label>' % (" checked" if st["dl"] else "", esc(t["dl"])))
     h.append('<button type="submit" name="a" value="set">%s</button> ' % esc(t["save"]))
     if st["songs"]:
         h.append('<button class="x" style="margin-top:10px" type="submit" name="a" value="clear" onclick="return confirm(\'%s\')">%s</button>' % (
@@ -3941,6 +3942,7 @@ class H(BaseHTTPRequestHandler):
             st["on"] = one(f, "aktif") == "1"
             st["loop"] = one(f, "ulang") == "1"
             st["shuffle"] = one(f, "rawak") == "1"
+            st["dl"] = one(f, "muat") == "1"
         songs = st["songs"]
         code, n = "saved", 0
         if ":" in a:
@@ -4026,7 +4028,7 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod 700 "$D/server.py"
-echo 6 > "$D/ver"
+echo 7 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -4227,7 +4229,6 @@ else
 fi
 echo
 echo "Arahan kawal: lagu (menu) | lagu on | lagu off | lagu info"
-
 KANCIL_LAGU_PANEL_EOF
     bash "$f" "${1:-off}"
     rc=$?
@@ -4237,7 +4238,7 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "6" ]; then
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "7" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
