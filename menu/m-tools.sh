@@ -3230,19 +3230,20 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 tak ada"; exit 1; }
 cat > "$D/server.py" <<'PYEOF'
 #!/usr/bin/env python3
 # Panel lagu Kancil v2: /lagu.json (awam, dibaca app), /nota (awam, nota ikut cap jari UUID, boleh ada gambar/video), /dev (app lapor peranti, jawab sekat atau tidak) dan /admin (log masuk, urus lagu, nota dan peranti).
-import os, re, json, time, datetime, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, urllib.request, urllib.parse
+import os, re, json, time, datetime, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, glob, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 14
+VER = 17
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
 PASS_FILE = BASE + "/pass"
 SONG_FILE = BASE + "/lagu.json"
+GEO_FILE = BASE + "/geocache.json"
 NOTE_FILE = BASE + "/nota.json"
 DEV_FILE = BASE + "/dev.json"
 DEVCFG_FILE = BASE + "/devcfg.json"
@@ -3323,6 +3324,7 @@ T = {
         "d_f_tool": "Magisk/KernelSU/USB debug", "d_k_mg": "MAGISK", "d_k_ks": "KERNELSU", "d_k_ap": "APATCH", "d_k_su": "SU",
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "MOD PEMBANGUN ON", "d_k_wd": "DEBUG WAYARLES ON",
         "d_telco": "Telco", "d_ip": "IP", "d_bat": "Bateri", "d_loc": "Lokasi", "d_loc_on": "ON", "d_loc_off": "OFF",
+        "d_using": "Guna server", "d_map": "Peta peranti (anggaran drpd IP)",
     },
     "en": {
         "title": "Kancil Song",
@@ -3378,6 +3380,7 @@ T = {
         "d_f_tool": "Magisk/KernelSU/USB debug", "d_k_mg": "MAGISK", "d_k_ks": "KERNELSU", "d_k_ap": "APATCH", "d_k_su": "SU",
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "DEV OPTIONS ON", "d_k_wd": "WIRELESS DEBUG ON",
         "d_telco": "Carrier", "d_ip": "IP", "d_bat": "Battery", "d_loc": "Location", "d_loc_on": "ON", "d_loc_off": "OFF",
+        "d_using": "Using server", "d_map": "Device map (approx. from IP)",
     },
 }
 
@@ -3516,7 +3519,7 @@ def xray_info():
 devs = {}
 dev_dirty = [False]
 cfg = {"rd": 1, "pol": "allow"}
-FIELD_RX = re.compile(r"[^\w .+/()-]")
+FIELD_RX = re.compile(r"[^\w .+/():-]")
 ID32 = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -3567,6 +3570,7 @@ def dload():
                               "cc": clean(e.get("cc", ""), 4), "bt": min(100, max(-1, int(e.get("bt") if e.get("bt") is not None else -1))),
                               "lo": 1 if e.get("lo") else 0,
                               "f": [h for h in (e.get("f") or []) if ID32.match(str(h))][:40],
+                              "ah": clean(e.get("ah", ""), 80),
                               "fs": int(e.get("fs") or 0), "ls": int(e.get("ls") or 0),
                               "ov": int(e["ov"]) if e.get("ov") in (0, 1, 2) else (1 if e.get("blk") else 0)}
                 except (TypeError, ValueError):
@@ -3614,7 +3618,7 @@ def dev_report(f, ip=""):
                 if not old:
                     return {"b": 0, "rd": cfg["rd"]}
                 devs.pop(min(old, key=lambda k: devs[k]["ls"]), None)
-            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "k": 0, "v": "", "t": "", "ip": "", "cc": "", "bt": -1, "lo": 0, "f": [], "fs": now, "ls": now, "ov": 0}
+            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "k": 0, "v": "", "t": "", "ip": "", "cc": "", "bt": -1, "lo": 0, "f": [], "ah": "", "fs": now, "ls": now, "ov": 0}
         if full:
             e["m"], e["b"], e["r"], e["v"] = clean(one(f, "m")), clean(one(f, "b")), clean(one(f, "r"), 12), clean(one(f, "v"), 16)
             try:
@@ -3635,6 +3639,10 @@ def dev_report(f, ip=""):
                 e["bt"] = -1
             e["lo"] = 1 if one(f, "lo") == "1" else 0
             e["f"] = [h for h in one(f, "f").lower().split(",") if ID32.match(h)][:40]
+            # "ah" = host:port server yg AKTIF dalam app sekarang (bukan uuid/password, bukan rahsia) —
+            # supaya owner nampak device ni betul2 sambung ke VPS/server mana, walaupun config tu bukan
+            # account yg owner kenal (selesaikan kekeliruan "ikut VPS lain").
+            e["ah"] = clean(one(f, "ah"), 80)
         if ip:
             e["ip"] = clean(ip, 46)
         e["ls"] = now
@@ -3809,6 +3817,55 @@ def http_get(url, timeout=8, limit=3_000_000, data=None, headers=None):
     req = urllib.request.Request(url, data=data, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read(limit).decode("utf-8", "replace")
+
+
+_geo_cache = None
+_geo_lock = threading.Lock()
+PRIV_IP_RX = re.compile(r"^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd])")
+
+
+def _geo_load():
+    global _geo_cache
+    if _geo_cache is None:
+        try:
+            _geo_cache = json.load(open(GEO_FILE))
+        except Exception:
+            _geo_cache = {}
+    return _geo_cache
+
+
+def _geo_save():
+    try:
+        tmp = GEO_FILE + ".tmp"
+        json.dump(_geo_cache, open(tmp, "w"))
+        os.replace(tmp, GEO_FILE)
+    except Exception:
+        pass
+
+
+def geoip(ip):
+    """Anggaran lokasi (city-level) drpd IP awam guna geoIP pihak ketiga (ip-api.com) — bukan GPS,
+    tiada apa2 dikumpul drpd app. IP peranti memang dah direkod (medan 'ip' sedia ada); fungsi ni
+    cuma cari kasar kedudukan IP tu utk paparan peta, dengan cache supaya tak query berulang-ulang."""
+    if not ip or PRIV_IP_RX.match(ip):
+        return None
+    with _geo_lock:
+        c = _geo_load()
+        hit = c.get(ip)
+        if hit and (time.time() - hit.get("_t", 0)) < 14 * 86400:
+            return hit or None
+        try:
+            raw = http_get("http://ip-api.com/json/%s?fields=status,lat,lon,city,country" % urllib.parse.quote(ip, safe=""), timeout=4)
+            j = json.loads(raw)
+        except Exception:
+            j = {}
+        if j.get("status") == "success" and j.get("lat") is not None:
+            hit = {"lat": j["lat"], "lon": j["lon"], "city": j.get("city", ""), "country": j.get("country", ""), "_t": time.time()}
+        else:
+            hit = {"_t": time.time()}
+        c[ip] = hit
+        _geo_save()
+        return hit if "lat" in hit else None
 
 
 def yt_ctx():
@@ -4166,11 +4223,26 @@ def dev_html(lang, filt="all", m=""):
     elif filt == "tool":
         items = [e for e in items if e["k"]]
     items.sort(key=lambda e: -e["ls"])
+    geo_pts = []
+    for e in items[:300]:
+        g = geoip(e["ip"]) if e["ip"] else None
+        if g:
+            ttl = " ".join(x for x in (e["b"], e["m"]) if x) or e["id"][:8]
+            geo_pts.append({"lat": g["lat"], "lon": g["lon"], "t": ttl, "c": g.get("city") or g.get("country") or ""})
     h = [navbar(lang, "dev")]
     if m:
         h.append('<div class="m">%s</div>' % esc(m))
     h.append('<div class="card"><b>%s:</b> %d &middot; <b>%s:</b> %d &middot; <b>%s:</b> %d</div>' % (
         esc(t["d_total"]), len(devs), esc(t["d_root"]), n_root, esc(t["d_blk"]), n_blk))
+    if geo_pts:
+        h.append('<div class="card s">%s</div><div id="dmap" class="card" style="height:260px;padding:0;overflow:hidden"></div>'
+                  '<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">'
+                  '<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>'
+                  '<script>(function(){var pts=%s;var m0=L.map("dmap").setView([pts[0].lat,pts[0].lon],4);'
+                  'L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"&copy; OpenStreetMap"}).addTo(m0);'
+                  'var grp=[];pts.forEach(function(p){var mk=L.marker([p.lat,p.lon]).addTo(m0).bindPopup(p.t+(p.c?(" &middot; "+p.c):""));grp.push(mk);});'
+                  'if(grp.length>1){m0.fitBounds(L.featureGroup(grp).getBounds().pad(0.3));}'
+                  '})();</script>' % (esc(t["d_map"]), json.dumps(geo_pts)))
     sel = lambda v: " selected" if cfg["pol"] == v else ""
     h.append('<form class="card" method="post" action="/devdo"><input type="hidden" name="a" value="cfg"><b>%s</b>'
              '<label class="c"><input type="checkbox" name="rd" value="1"%s>%s</label><label>%s</label>'
@@ -4215,6 +4287,8 @@ def dev_html(lang, filt="all", m=""):
             extra2.append("%s: %s" % (esc(t["d_telco"]), esc(e["t"])))
         if e["ip"]:
             extra2.append("%s: %s" % (esc(t["d_ip"]), esc(e["ip"])))
+        if e.get("ah"):
+            extra2.append("%s: %s" % (esc(t["d_using"]), esc(e["ah"])))
         if e["bt"] >= 0:
             extra2.append("%s: %d%%" % (esc(t["d_bat"]), e["bt"]))
         extra2.append("%s: %s" % (esc(t["d_loc"]), esc(t["d_loc_on"] if e["lo"] else t["d_loc_off"])))
@@ -4715,15 +4789,25 @@ def main():
     dload()
     threading.Thread(target=dev_flusher, daemon=True).start()
     httpd = Server(("0.0.0.0", PORT), H)
-    crt, key = "/etc/xray/xray.crt", "/etc/xray/xray.key"
-    if os.path.exists(crt) and os.path.exists(key):
+    # Guna cert Let's Encrypt (sah, dipercayai app) kalau ada. SENGAJA tak guna cert self-signed xray
+    # (/etc/xray/xray.crt) — app Kancil ikut pengesahan TLS standard Android dan tak terima self-signed,
+    # jadi HTTPS dengan cert tu gagal senyap dari app (panel ni macam "hilang", app fallback VPS lain).
+    # Kata laluan admin tetap selamat walaupun http sebab /auth guna cabaran HMAC (kata laluan tak
+    # pernah dihantar mentah) — cert LE ni untuk data lagu/nota disulitkan di talian sahaja.
+    crt = key = None
+    for fc in sorted(glob.glob("/etc/letsencrypt/live/*/fullchain.pem")):
+        pk = os.path.join(os.path.dirname(fc), "privkey.pem")
+        if os.path.exists(pk):
+            crt, key = fc, pk
+            break
+    if crt and key:
         try:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(crt, key)
             httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
             USE_TLS = True
         except Exception as ex:
-            print("TLS tak boleh dipakai, guna http:", ex, flush=True)
+            print("TLS (LE) tak boleh dipakai, guna http:", ex, flush=True)
     try:
         open(BASE + "/mode", "w").write("https" if USE_TLS else "http")
     except Exception:
@@ -4734,9 +4818,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 PYEOF
 chmod 700 "$D/server.py"
-echo 14 > "$D/ver"
+echo 17 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -4928,6 +5013,12 @@ User=root
 [Install]
 WantedBy=multi-user.target
 EOF
+mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+cat > /etc/letsencrypt/renewal-hooks/deploy/kancil-lagu.sh <<'HOOKEOF'
+#!/bin/bash
+systemctl restart kancil-lagu
+HOOKEOF
+chmod +x /etc/letsencrypt/renewal-hooks/deploy/kancil-lagu.sh
 systemctl daemon-reload
 if [ "$START" = 1 ]; then
   /usr/local/bin/lagu on
@@ -4946,7 +5037,7 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "14" ]; then
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "17" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
