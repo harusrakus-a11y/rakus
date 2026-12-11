@@ -3322,6 +3322,7 @@ T = {
         "d_root_off": "root tak diperiksa", "m_dcfg": "Tetapan root disimpan.", "m_dreset": "Peranti ikut polisi semula.",
         "m_dallowed": "Peranti dibenarkan.",
         "d_f_tool": "Magisk/KernelSU/USB debug", "d_k_mg": "MAGISK", "d_k_ks": "KERNELSU", "d_k_ap": "APATCH", "d_k_su": "SU",
+        "d_k_bb": "BUSYBOX", "d_k_sw": "/SYSTEM BOLEH TULIS",
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "MOD PEMBANGUN ON", "d_k_wd": "DEBUG WAYARLES ON",
         "d_telco": "Telco", "d_ip": "IP", "d_bat": "Bateri", "d_loc": "Lokasi", "d_loc_on": "ON", "d_loc_off": "OFF",
         "d_using": "Guna server", "d_map": "Peta peranti (anggaran drpd IP)",
@@ -3378,6 +3379,7 @@ T = {
         "d_root_off": "root not checked", "m_dcfg": "Root settings saved.", "m_dreset": "Device follows the policy again.",
         "m_dallowed": "Device allowed.",
         "d_f_tool": "Magisk/KernelSU/USB debug", "d_k_mg": "MAGISK", "d_k_ks": "KERNELSU", "d_k_ap": "APATCH", "d_k_su": "SU",
+        "d_k_bb": "BUSYBOX", "d_k_sw": "/SYSTEM WRITABLE",
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "DEV OPTIONS ON", "d_k_wd": "WIRELESS DEBUG ON",
         "d_telco": "Carrier", "d_ip": "IP", "d_bat": "Battery", "d_loc": "Location", "d_loc_on": "ON", "d_loc_off": "OFF",
         "d_using": "Using server", "d_map": "Device map (approx. from IP)",
@@ -3628,7 +3630,9 @@ def dev_report(f, ip=""):
             xv = one(f, "x")
             e["x"] = 3 if xv == "3" else (2 if xv == "2" else (1 if xv == "1" else 0))
             try:
-                e["k"] = int(one(f, "k") or 0) & 255
+                # & 255 dulu potong bit baru (128 busybox, 256 system-writable) yg app Kancil
+                # hantar skrg - lebarkan mask supaya flag baru ni x hilang senyap2.
+                e["k"] = int(one(f, "k") or 0) & 0xFFFF
             except ValueError:
                 e["k"] = 0
             e["t"] = clean(one(f, "t"), 30)
@@ -4272,7 +4276,7 @@ def dev_html(lang, filt="all", m=""):
             badges += '<span class="bd rt">%s</span>' % esc(t["d_root_maybe"])
         else:
             badges += '<span class="bd">%s</span>' % esc(t["d_root_no"])
-        for bit, key in ((1, "d_k_mg"), (2, "d_k_ks"), (4, "d_k_ap"), (64, "d_k_su")):
+        for bit, key in ((1, "d_k_mg"), (2, "d_k_ks"), (4, "d_k_ap"), (64, "d_k_su"), (128, "d_k_bb"), (256, "d_k_sw")):
             if e["k"] & bit:
                 badges += '<span class="bd rt">%s</span>' % esc(t[key])
         for bit, key in ((8, "d_k_usb"), (32, "d_k_wd"), (16, "d_k_dev")):
