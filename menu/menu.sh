@@ -274,7 +274,8 @@ kn_item2 "03" "VLESS"    "08" "REBOOT"
 kn_item2 "04" "TROJAN"   "09" "UPDATE"
 kn_item2 "05" "BACKUP"   "10" "SETTING"
 kn_item2 "11" "BOT TG"   "12" "ONLINE"
-kn_item2 "13" "TOOLS"    "00" "KELUAR"
+kn_item2 "13" "TOOLS"    "14" "ARCA"
+kn_item2 "00" "KELUAR"   "  " "    "
 kn_mid
 kn_row "Trafik" "hari ini $T_DAY"
 kn_cont "bulan ini $T_MON"
@@ -305,6 +306,42 @@ kn_tools() {
     fi
 }
 
+# ARCA: urus domain yang ikut laluan Arca (list/add/del), pasang dan kemas kini sendiri macam TOOLS
+kn_arca() {
+    rm -f /tmp/arca-tool.new
+    if wget -q -T 8 -t 1 -O /tmp/arca-tool.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/menu/arca-tool.sh" 2>/dev/null \
+       && [ "$(head -c2 /tmp/arca-tool.new 2>/dev/null)" = "#!" ] && bash -n /tmp/arca-tool.new 2>/dev/null; then
+        if ! cmp -s /tmp/arca-tool.new /usr/bin/arca-tool 2>/dev/null; then
+            echo -e " ${COLOR1}Mengemas kini ARCA TOOL...${NC}"
+            mv /tmp/arca-tool.new /usr/bin/arca-tool && chmod +x /usr/bin/arca-tool
+        fi
+    fi
+    rm -f /tmp/arca-tool.new
+    if [ ! -x /usr/bin/arca-tool ]; then
+        echo -e " Tak dapat muat turun ARCA TOOL. Pastikan arca-tool.sh dah diupload ke GitHub (folder menu)."
+        sleep 3
+        menu
+        return
+    fi
+    clear
+    echo -e " ${WH}=== ARCA TOOL - domain yang ikut Arca ===${NC}"
+    echo " 1) Senarai domain"
+    echo " 2) Tambah domain (buat ikut Arca)"
+    echo " 3) Buang domain (exit direct, x ikut Arca)"
+    echo " 0) Kembali"
+    echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
+    echo -ne "${NC}"
+    case "$a" in
+    1) clear ; arca-tool list ;;
+    2) echo -ne " Domain nak tambah: "; read -r d; [ -n "$d" ] && arca-tool add "$d" ;;
+    3) echo -ne " Domain nak buang: "; read -r d; [ -n "$d" ] && arca-tool del "$d" ;;
+    *) menu ; return ;;
+    esac
+    echo ""
+    read -n 1 -s -r -p " Tekan sebarang kekunci untuk kembali"
+    menu
+}
+
 echo -ne " ${WH}Pilih menu ${COLOR1}: ${WH}"; read -r opt
 echo -ne "${NC}"
 case $opt in
@@ -321,6 +358,7 @@ case $opt in
 11 | 11) bot_menu ; menu ;;
 12 | 12) clear ; online ;;
 13 | 13) clear ; kn_tools ;;
+14 | 14) clear ; kn_arca ;;
 15 | 15) clear ; admin ;;
 00 | 0 | x | X) clear ; exit 0 ;;
 *) clear ; menu ;;
