@@ -3307,7 +3307,7 @@ T = {
         "n_auto": "Akaun dikesan automatik dari VPS ni (tarikh tamat terus dibaca dari xray):",
         "nav_dev": "Peranti", "dtitle": "Peranti Kancil",
         "dsub": "Peranti yang pakai app. Block = app peranti itu crash sendiri. Peranti root: pemilik pilih polisinya sendiri di bawah, atau Block dan Benarkan satu-satu.",
-        "d_total": "Jumlah", "d_root": "Root", "d_blk": "Disekat", "d_f_all": "Semua", "d_f_root": "Root sahaja", "d_f_blk": "Disekat sahaja",
+        "d_total": "Jumlah", "d_root": "Root", "d_blk": "Disekat", "d_f_all": "Semua", "d_f_root": "Root sahaja", "d_f_nr": "Tak root sahaja", "d_f_blk": "Disekat sahaja",
         "d_empty": "Tiada peranti. Ia muncul bila pelanggan buka app versi baru.", "d_root_yes": "ROOT", "d_root_maybe": "MUNGKIN ROOT",
         "d_root_no": "tak root", "d_blocked": "DISEKAT", "d_new": "BARU", "d_block": "Block", "d_unblock": "Unblock", "d_del": "Buang",
         "d_acc": "Akaun", "d_first": "Mula", "d_last": "Terakhir", "d_app": "App", "d_sure_block": "Block peranti ini? App dia akan crash.",
@@ -3364,7 +3364,7 @@ T = {
         "n_auto": "Accounts detected automatically on this VPS (expiry read straight from xray):",
         "nav_dev": "Devices", "dtitle": "Kancil Devices",
         "dsub": "Devices using the app. Block = the app on that device crashes by itself. Rooted devices: the owner picks the policy below, or blocks and allows one by one.",
-        "d_total": "Total", "d_root": "Rooted", "d_blk": "Blocked", "d_f_all": "All", "d_f_root": "Rooted only", "d_f_blk": "Blocked only",
+        "d_total": "Total", "d_root": "Rooted", "d_blk": "Blocked", "d_f_all": "All", "d_f_root": "Rooted only", "d_f_nr": "Not rooted only", "d_f_blk": "Blocked only",
         "d_empty": "No devices. They appear when customers open the new app version.", "d_root_yes": "ROOTED", "d_root_maybe": "MAYBE ROOTED",
         "d_root_no": "not rooted", "d_blocked": "BLOCKED", "d_new": "NEW", "d_block": "Block", "d_unblock": "Unblock", "d_del": "Remove",
         "d_acc": "Accounts", "d_first": "First seen", "d_last": "Last seen", "d_app": "App", "d_sure_block": "Block this device? Its app will crash.",
@@ -4222,6 +4222,8 @@ def dev_html(lang, filt="all", m=""):
     n_blk = sum(1 for e in items if blocked(e))
     if filt == "root":
         items = [e for e in items if e["x"] in (1, 2)]
+    elif filt == "nr":
+        items = [e for e in items if e["x"] not in (1, 2)]
     elif filt == "blk":
         items = [e for e in items if blocked(e)]
     elif filt == "tool":
@@ -4256,7 +4258,7 @@ def dev_html(lang, filt="all", m=""):
                  sel("allow"), esc(t["d_pol_allow"]), sel("root"), esc(t["d_pol_root"]), sel("maybe"), esc(t["d_pol_maybe"]),
                  esc(t["d_pol_note"]), esc(t["d_save"])))
     h.append('<p>%s</p>' % "".join('<a class="fl%s" href="/admin/dev?f=%s">%s</a>' % (" on" if filt == k else "", k, esc(t[lbl]))
-                                    for k, lbl in (("all", "d_f_all"), ("root", "d_f_root"), ("blk", "d_f_blk"), ("tool", "d_f_tool"))))
+                                    for k, lbl in (("all", "d_f_all"), ("root", "d_f_root"), ("nr", "d_f_nr"), ("blk", "d_f_blk"), ("tool", "d_f_tool"))))
     if not items:
         h.append('<div class="card s">%s</div>' % esc(t["d_empty"]))
     for e in items[:300]:
