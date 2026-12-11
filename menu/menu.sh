@@ -275,7 +275,7 @@ kn_item2 "04" "TROJAN"   "09" "UPDATE"
 kn_item2 "05" "BACKUP"   "10" "SETTING"
 kn_item2 "11" "BOT TG"   "12" "ONLINE"
 kn_item2 "13" "TOOLS"    "14" "ARCA"
-kn_item2 "00" "KELUAR"   "  " "    "
+kn_item2 "16" "PUSAT"    "00" "KELUAR"
 kn_mid
 kn_row "Trafik" "hari ini $T_DAY"
 kn_cont "bulan ini $T_MON"
@@ -342,6 +342,50 @@ kn_arca() {
     menu
 }
 
+# PUSAT: sambung VPS ni terus ke Arca (pasang/status/tambah/buang/senarai), pasang dan kemas kini sendiri macam TOOLS
+kn_pusat() {
+    rm -f /tmp/pusat-vps.new
+    if wget -q -T 8 -t 1 -O /tmp/pusat-vps.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/pusat-vps.sh" 2>/dev/null \
+       && [ "$(head -c2 /tmp/pusat-vps.new 2>/dev/null)" = "#!" ] && bash -n /tmp/pusat-vps.new 2>/dev/null; then
+        if ! cmp -s /tmp/pusat-vps.new /usr/bin/pusat-vps 2>/dev/null; then
+            echo -e " ${COLOR1}Mengemas kini PUSAT...${NC}"
+            mv /tmp/pusat-vps.new /usr/bin/pusat-vps && chmod +x /usr/bin/pusat-vps
+        fi
+    fi
+    rm -f /tmp/pusat-vps.new
+    if [ ! -x /usr/bin/pusat-vps ]; then
+        echo -e " Tak dapat muat turun PUSAT. Pastikan pusat-vps.sh dah diupload ke GitHub (root repo)."
+        sleep 3
+        menu
+        return
+    fi
+    clear
+    echo -e " ${WH}=== PUSAT - sambung VPS ni terus ke Arca ===${NC}"
+    echo " 1) Pasang (VPS ni sambung terus ke Arca)"
+    echo " 2) Status"
+    echo " 3) Tambah domain"
+    echo " 4) Buang domain"
+    echo " 5) Senarai domain/IP"
+    echo " 0) Kembali"
+    echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
+    echo -ne "${NC}"
+    case "$a" in
+    1) clear
+       echo -ne " IP awam VPS ni (kosongkan untuk auto-detect): "; read -r ip
+       [ -z "$ip" ] && ip=$(curl -4 -s --max-time 6 ifconfig.me)
+       [ -n "$ip" ] && pusat-vps pasang "$ip" || echo "Tak dapat detect IP. Masukkan manual: pusat-vps pasang IP"
+       ;;
+    2) clear ; pusat-vps status ;;
+    3) echo -ne " Domain nak tambah (boleh lebih 1, space): "; read -r d; [ -n "$d" ] && pusat-vps tambah $d ;;
+    4) echo -ne " Domain nak buang (boleh lebih 1, space): "; read -r d; [ -n "$d" ] && pusat-vps buang $d ;;
+    5) clear ; pusat-vps senarai ;;
+    *) menu ; return ;;
+    esac
+    echo ""
+    read -n 1 -s -r -p " Tekan sebarang kekunci untuk kembali"
+    menu
+}
+
 echo -ne " ${WH}Pilih menu ${COLOR1}: ${WH}"; read -r opt
 echo -ne "${NC}"
 case $opt in
@@ -359,6 +403,7 @@ case $opt in
 12 | 12) clear ; online ;;
 13 | 13) clear ; kn_tools ;;
 14 | 14) clear ; kn_arca ;;
+16 | 16) clear ; kn_pusat ;;
 15 | 15) clear ; admin ;;
 00 | 0 | x | X) clear ; exit 0 ;;
 *) clear ; menu ;;
