@@ -1,0 +1,322 @@
+#!/bin/bash
+# pusat-vps.sh v1.3  (EKSPERIMEN)
+# SERVER TENGAH untuk Smart DNS. Boleh jalan atas VPS KOSONG (mod standalone, config Xray sendiri + firewall nft
+# kunci IP) ATAU atas VPS yang DAH ADA autoscript (mod GABUNG: domain disambung ke config Xray autoscript sedia
+# ada, firewall/nft TAK disentuh supaya customer autoscript sedia ada tak terputus).
+# Ia terima sambungan HTTPS/HTTP, baca nama domain (SNI), dan hantar domain dalam senarai ke Arca melalui tunnel.
+#
+#   bash pusat-vps.sh pasang IP_VPS [IP_LAIN...]   pasang (auto-detect standalone/gabung)
+#   bash pusat-vps.sh status                       semak Xray, mod, tunnel Arca dan ujian laluan
+#   bash pusat-vps.sh tambah DOMAIN...             tambah domain ke senarai
+#   bash pusat-vps.sh buang DOMAIN...              buang domain dari senarai
+#   bash pusat-vps.sh senarai                      senarai domain dan IP yang dibenarkan
+#   bash pusat-vps.sh ip tambah|buang IP...        urus IP yang dibenarkan (mod standalone sahaja)
+#
+# Tunnel ke Arca: skrip papar baris "sh /root/arca-install.sh IP rakus PASSWORD PORT" untuk di-paste kat Arca.
+# Mod standalone: hanya IP dalam senarai boleh guna port 80 dan 443 (firewall nft).
+# Mod gabung: port 80/443 kekal macam autoscript (terbuka untuk semua customer), cuma domain dalam senarai je
+# dihantar ke Arca; selebihnya ikut routing asal autoscript. Backup config asal disimpan (*.pusatbak.<masa>).
+die() { echo "RALAT: $*"; exit 1; }
+[ "$(id -u)" = 0 ] || die "Run sebagai root."
+
+G=${PUSAT_DIR:-/etc/geo-pusat}
+D=${XRAY_DIR:-/usr/local/etc/xray}
+X=${XRAY_BIN:-/usr/local/bin/xray}
+CFG=$D/config.json
+UNITS=${UNIT_DIR:-/etc/systemd/system}
+NFT=${NFT_BIN:-$(command -v nft)}
+SSHUSER=${SSHUSER:-rakus}
+PASSFILE=${PASSFILE:-/root/.geo-pass}
+TPORT=1081
+CMD=$1; shift
+
+DOMAIN_LALAI="linearjitp-playback.astro.com.my d25tgymtnqzu8s.cloudfront.net d1k2us671qcoau.cloudfront.net rtm.gov.my glueapi.io jpj.gov.my zuscoffee.com netflix.com nflxvideo.net nflximg.net nflxso.net nflxext.com tiktok.com tiktokv.com axprod.net staevent.xyz tonton.com.my ott-1.xyz go-ott.xyz ott-nav.com"
+
+cat > /tmp/pusat_py.py <<'PYEOF'
+import sys, json, re
+mod = sys.argv[1]
+if mod == "xray":
+    path, domf = sys.argv[2], sys.argv[3]
+    doms = [l.strip() for l in open(domf) if l.strip()]
+    cfg = {
+        "log": {"loglevel": "warning", "access": "none"},
+        "inbounds": [
+            {"tag": "sni-tls", "listen": "0.0.0.0", "port": 443, "protocol": "dokodemo-door",
+             "settings": {"address": "127.0.0.1", "port": 443, "network": "tcp"},
+             "sniffing": {"enabled": True, "destOverride": ["tls"], "routeOnly": False}},
+            {"tag": "sni-http", "listen": "0.0.0.0", "port": 80, "protocol": "dokodemo-door",
+             "settings": {"address": "127.0.0.1", "port": 80, "network": "tcp"},
+             "sniffing": {"enabled": True, "destOverride": ["http"], "routeOnly": False}},
+        ],
+        "outbounds": [
+            {"tag": "blok", "protocol": "blackhole"},
+            {"tag": "arca_out", "protocol": "socks",
+             "settings": {"servers": [{"address": "127.0.0.1", "port": int(sys.argv[4])}]}},
+        ],
+        "routing": {"domainStrategy": "AsIs", "rules": [
+            {"type": "field", "domain": ["domain:" + d for d in doms], "outboundTag": "arca_out"},
+            {"type": "field", "network": "tcp,udp", "outboundTag": "blok"},
+        ]},
+    }
+    open(path, "w").write(json.dumps(cfg, indent=2) + "\n")
+
+elif mod == "gabung":
+    # Sisip/kemaskini outbound+rule "arca_out" dalam config xray SEDIA ADA (text-based, elak musnahkan
+    # comment/format autoscript yang bukan strict-JSON, cth "#vless" marker).
+    path, domf, tport = sys.argv[2], sys.argv[3], int(sys.argv[4])
+    doms = [l.strip() for l in open(domf) if l.strip()]
+    s = open(path, encoding="utf-8").read()
+    domlist = ",\n          ".join('"domain:%s"' % d for d in doms)
+
+    if '"tag": "arca_out"' not in s and '"tag":"arca_out"' not in s:
+        m = re.search(r'(\{\s*"protocol"\s*:\s*"blackhole".*?\})(\s*\]\s*,\s*"routing")', s, re.S)
+        if not m:
+            print("TIADA_ANCHOR_OUTBOUND"); sys.exit(2)
+        add = (',\n    {\n      "protocol": "socks",\n      "settings": {\n        "servers": [\n'
+               '          {\n            "address": "127.0.0.1",\n            "port": %d\n          }\n'
+               '        ]\n      },\n      "tag": "arca_out"\n    }') % tport
+        s = s[:m.end(1)] + add + s[m.end(1):]
+
+    if '"outboundTag": "arca_out"' not in s and '"outboundTag":"arca_out"' not in s:
+        m = re.search(r'("rules"\s*:\s*\[\s*)(\{)', s)
+        if not m:
+            print("TIADA_ANCHOR_ROUTING"); sys.exit(3)
+        rule = ('{\n        "type": "field",\n        "domain": [\n          %s\n        ],\n'
+                '        "outboundTag": "arca_out"\n      },\n      ') % domlist
+        s = s[:m.end(1)] + rule + s[m.end(1):]
+    else:
+        s = re.sub(
+            r'("domain"\s*:\s*\[)(.*?)(\]\s*,\s*"outboundTag"\s*:\s*"arca_out")',
+            lambda mm: mm.group(1) + "\n          " + domlist + "\n        " + mm.group(3),
+            s, count=1, flags=re.S
+        )
+    open(path, "w", encoding="utf-8").write(s)
+    print("OK")
+PYEOF
+
+ip_sah() { echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && [ "$(echo "$1" | awk -F. '{ok=1; for(i=1;i<=4;i++) if($i>255) ok=0; print ok}')" = 1 ]; }
+domain_sah() { echo "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'; }
+
+cari_xray_cfg() {   # cari config xray yang BETUL2 dipakai oleh proses xray yang running sekarang
+  local p
+  p=$(ps -ef | grep -o -- '-config [^ ]*' | grep -v grep | awk '{print $2}' | head -1)
+  if [ -n "$p" ] && [ -f "$p" ]; then echo "$p"; return; fi
+  for c in /etc/xray/config.json /usr/local/etc/xray/config.json; do
+    [ -f "$c" ] && { echo "$c"; return; }
+  done
+}
+
+jana_nft() {
+  {
+    echo "table inet geopusat"; echo "delete table inet geopusat"
+    echo "table inet geopusat {"
+    echo "  set benar4 { type ipv4_addr; elements = { 127.0.0.1$(for i in $(cat "$G/ips" 2>/dev/null); do echo -n ", $i"; done) } }"
+    echo "  chain input {"
+    echo "    type filter hook input priority -10; policy accept;"
+    echo "    tcp dport { 80, 443 } ip saddr != @benar4 drop"
+    echo "    tcp dport { 80, 443 } meta nfproto ipv6 drop"
+    echo "  }"
+    echo "}"
+  } > "$G/pusat.nft"
+}
+terap_nft() {
+  jana_nft
+  $NFT -c -f "$G/pusat.nft" >/dev/null 2>&1 || die "Peraturan firewall tak sah. Tiada apa diubah."
+  $NFT -f "$G/pusat.nft" || die "Gagal pasang firewall."
+}
+terap_xray() {   # mod STANDALONE sahaja: ganti sepenuhnya config xray dengan config pusat sendiri
+  cp -p "$CFG" "$CFG.pusatbak" 2>/dev/null
+  python3 /tmp/pusat_py.py xray "$CFG" "$G/domains" $TPORT
+  if ! $X run -test -config "$CFG" >/dev/null 2>&1; then
+    [ -f "$CFG.pusatbak" ] && cp -p "$CFG.pusatbak" "$CFG"
+    die "Config Xray tak lulus ujian. Dipulihkan."
+  fi
+  systemctl restart xray
+}
+gabung_xray() {   # mod GABUNG: sisip/kemaskini outbound+rule dalam config xray sedia ada (cth autoscript)
+  local mcfg; mcfg=$(cat "$G/mergecfg" 2>/dev/null); [ -n "$mcfg" ] || die "Mod gabung tapi $G/mergecfg tiada."
+  cp -p "$mcfg" "$mcfg.pusatbak.$(date +%s)"
+  python3 /tmp/pusat_py.py gabung "$mcfg" "$G/domains" $TPORT || die "Gagal gabung config xray sedia ada (format config tak dikenali)."
+  if ! $X run -test -config "$mcfg" >/dev/null 2>&1; then
+    cp -p "$(ls -t "$mcfg".pusatbak.* | head -1)" "$mcfg"
+    die "Config gabungan tak lulus ujian. Dipulihkan."
+  fi
+  systemctl restart xray
+}
+
+case "$CMD" in
+pasang)
+  [ $# -ge 1 ] || die "Guna: bash pusat-vps.sh pasang IP_VPS [IP_LAIN...]   (IP awam VPS yang akan guna proksi ni)"
+  for i in "$@"; do ip_sah "$i" || die "IP tak sah: $i"; done
+  command -v apt-get >/dev/null || die "Skrip ni perlukan Debian atau Ubuntu (apt-get)."
+
+  # Kesan sama ada port 80/443 dah dipakai (autoscript) -> mod GABUNG, atau kosong -> mod STANDALONE
+  MERGE=0; MCFG=""
+  for p in 80 443; do
+    O=$(ss -tlnp 2>/dev/null | grep -E "[:.]$p " | grep -v xray)
+    if [ -n "$O" ]; then
+      MCFG=$(cari_xray_cfg)
+      [ -n "$MCFG" ] || die "Port $p dah dipakai program lain dan config xray sedia ada tak jumpa. Guna VPS tanpa autoscript, atau pasang Xray dulu."
+      MERGE=1
+    fi
+  done
+
+  if [ $MERGE = 1 ]; then
+    echo "Autoscript/xray sedia ada dikesan ($MCFG) -> MOD GABUNG (firewall/nft TAK disentuh, port 80/443 kekal macam asal)."
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl python3 ca-certificates >/dev/null 2>&1
+  else
+    echo "VPS kosong -> MOD STANDALONE (config xray dan firewall sendiri)."
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl nftables python3 ca-certificates >/dev/null 2>&1
+    NFT=${NFT_BIN:-$(command -v nft)}
+    [ -n "$NFT" ] || die "nftables tak dapat dipasang."
+  fi
+
+  if [ ! -x "$X" ]; then
+    echo "Pasang Xray (pemasang rasmi XTLS/Xray-install)..."
+    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null 2>&1
+    [ -x "$X" ] || die "Xray tak dapat dipasang. Semak sambungan internet VPS ke github.com."
+  fi
+
+  mkdir -p "$G" "$D"
+  [ -s "$G/domains" ] || printf '%s\n' $DOMAIN_LALAI > "$G/domains"   # kekalkan senarai sedia ada kalau pasang semula
+  printf '%s\n' "$@" > "$G/ips"
+
+  # akaun tunnel untuk Arca (sama untuk kedua-dua mod)
+  EXISTED=0; id "$SSHUSER" >/dev/null 2>&1 && EXISTED=1
+  [ "$EXISTED" = 1 ] || useradd -m -s /bin/false "$SSHUSER"
+  KNOWNPASS=1
+  if [ -s "$PASSFILE" ]; then PASS=$(cat "$PASSFILE"); echo "$SSHUSER:$PASS" | chpasswd
+  elif [ "$EXISTED" = 1 ]; then KNOWNPASS=0; PASS=""
+  else
+    PASS=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14); echo "$PASS" > "$PASSFILE"; chmod 600 "$PASSFILE"
+    echo "$SSHUSER:$PASS" | chpasswd
+  fi
+  mkdir -p /etc/ssh/sshd_config.d
+  cat > /etc/ssh/sshd_config.d/geo-$SSHUSER.conf <<EOF
+Match User $SSHUSER
+    PasswordAuthentication yes
+    AllowTcpForwarding remote
+    X11Forwarding no
+    PermitTTY no
+    ClientAliveInterval 15
+    ClientAliveCountMax 2
+EOF
+  if sshd -t 2>/dev/null; then systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+  else rm -f /etc/ssh/sshd_config.d/geo-$SSHUSER.conf; echo "AMARAN: config SSH tak sah, tetapan akaun $SSHUSER tak dipasang. Tunnel mungkin tak boleh guna password."; fi
+
+  if [ $MERGE = 1 ]; then
+    echo "$MCFG" > "$G/mergecfg"
+    gabung_xray
+  else
+    rm -f "$G/mergecfg"
+    terap_xray
+    terap_nft
+    cat > "$UNITS/geo-pusat-nft.service" <<EOF
+[Unit]
+Description=Geo pusat firewall (hanya IP dibenarkan guna port 80 dan 443)
+After=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$NFT -f $G/pusat.nft
+ExecStop=$NFT delete table inet geopusat
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable --now xray >/dev/null 2>&1
+    systemctl enable geo-pusat-nft >/dev/null 2>&1
+  fi
+
+  IP=$(curl -4 -s --max-time 6 ifconfig.me); [ -n "$IP" ] || IP=$(hostname -I | awk '{print $1}')
+  SP=$(ss -tlnp 2>/dev/null | awk '/sshd/ {n=split($4,a,":"); print a[n]}' | sort -nu | head -1); SP=${SP:-22}
+  echo
+  echo "SERVER TENGAH SIAP ($([ $MERGE = 1 ] && echo 'mod GABUNG' || echo 'mod STANDALONE'))."
+  echo "IP server tengah : $IP"
+  [ $MERGE = 1 ] || echo "IP dibenarkan    : $(tr '\n' ' ' < "$G/ips")"
+  echo "Domain dibenarkan: $(wc -l < "$G/domains") domain (lihat: bash pusat-vps.sh senarai)"
+  echo
+  if [ "$KNOWNPASS" = 1 ]; then
+    echo "LANGKAH SETERUSNYA 1: paste baris ni SEKALI kat ARCA (terminal router):"
+    echo
+    echo "  sh /root/arca-install.sh $IP $SSHUSER $PASS $SP"
+    echo
+  else
+    echo "Akaun $SSHUSER dah ada dan password tak diketahui, jadi tak ditukar. Guna password sedia ada untuk arca-install.sh (port $SP)."
+  fi
+  if [ $MERGE = 1 ]; then
+    echo "LANGKAH SETERUSNYA 2: port $SP (SSH) kena terbuka kat firewall penyedia VPS untuk Arca. Port 80/443 kekal terbuka macam autoscript -- customer sedia ada TAK terjejas."
+  else
+    echo "LANGKAH SETERUSNYA 2: buka port TCP 80 dan 443 kat firewall penyedia VPS (sebaiknya hanya untuk IP VPS dibenarkan), dan port $SP untuk Arca."
+  fi
+  echo "LANGKAH SETERUSNYA 3: lepas Arca keluar TUNNEL_HIDUP, run: bash pusat-vps.sh status"
+  ;;
+
+status)
+  [ -f "$G/domains" ] || die "Belum dipasang. Guna: bash pusat-vps.sh pasang IP_VPS"
+  echo "Xray            : $(systemctl is-active xray 2>/dev/null)"
+  if [ -s "$G/mergecfg" ]; then
+    echo "mod             : GABUNG dengan autoscript ($(cat "$G/mergecfg"))"
+  elif $NFT list table inet geopusat >/dev/null 2>&1; then
+    echo "firewall nft    : ada (IP dibenarkan: $(tr '\n' ' ' < "$G/ips"))"
+  else
+    echo "firewall nft    : TIADA (port 80/443 terbuka kepada semua, jalankan: bash pusat-vps.sh ip tambah IP)"
+  fi
+  TUN=$(curl -s -m 10 --socks5-hostname 127.0.0.1:$TPORT https://ipinfo.io/country)
+  echo "tunnel ke Arca  : ${TUN:-TIDAK SAMBUNG}   (patut MY)"
+  if [ -z "$TUN" ]; then
+    echo "   Arca yang sambung ke server ni, jadi server tak boleh sambung sendiri. Paste baris arca-install.sh kat Arca (lihat keluaran pasang)."
+  fi
+  T=www.netflix.com; grep -qx netflix.com "$G/domains" || T=$(head -n 1 "$G/domains")
+  A=$(curl -sL -m 20 -o /dev/null -w '%{url_effective} %{http_code}' --resolve "$T:443:127.0.0.1" "https://$T/" 2>/dev/null)
+  B=$(curl -sL -m 12 -o /dev/null -w '%{url_effective} %{http_code}' "https://$T/" 2>/dev/null)
+  echo "ujian laluan    : melalui proksi SNI -> Arca : ${A:-GAGAL}"
+  echo "                  terus dari server tengah   : ${B:-tak dapat baca}"
+  echo
+  if [ -n "$A" ] && [ -n "$TUN" ] && [ "$A" != "$B" ]; then echo "Laluan BERFUNGSI. Seterusnya pasang dns-geo.sh kat VPS sekat geo."
+  elif [ -n "$A" ] && [ -n "$TUN" ]; then echo "Laluan jawab sama macam terus. Mungkin domain ujian tak beza ikut negara. Cuba domain lain atau teruskan ujian dari VPS geo."
+  else echo "Laluan belum berfungsi. Pastikan tunnel Arca sambung (MY) dahulu."; fi
+  ;;
+
+tambah|buang)
+  [ -f "$G/domains" ] || die "Belum dipasang."
+  [ $# -ge 1 ] || die "Guna: bash pusat-vps.sh $CMD domain1.com domain2.com"
+  for d in "$@"; do domain_sah "$d" || die "Nama domain tak sah: $d"; done
+  if [ "$CMD" = tambah ]; then
+    for d in "$@"; do grep -qx "$d" "$G/domains" || echo "$d" >> "$G/domains"; done
+  else
+    for d in "$@"; do grep -vx "$d" "$G/domains" > "$G/domains.t"; mv "$G/domains.t" "$G/domains"; done
+  fi
+  [ -s "$G/domains" ] || die "Senarai domain tak boleh kosong."
+  if [ -s "$G/mergecfg" ]; then gabung_xray; else terap_xray; fi
+  echo "SIAP. $(wc -l < "$G/domains") domain dalam senarai. Ingat: tambah juga kat VPS sekat geo (bash dns-geo.sh $CMD ...)."
+  ;;
+
+senarai)
+  [ -f "$G/domains" ] || die "Belum dipasang."
+  echo "IP dibenarkan:"; sed 's/^/   /' "$G/ips"
+  echo "Domain ($(wc -l < "$G/domains")):"; sed 's/^/   /' "$G/domains"
+  ;;
+
+ip)
+  [ -f "$G/ips" ] || die "Belum dipasang."
+  [ -s "$G/mergecfg" ] && die "Mod GABUNG (autoscript) tak guna firewall IP-allowlist. Tiada apa diubah."
+  SUB=$1; shift
+  [ $# -ge 1 ] || die "Guna: bash pusat-vps.sh ip tambah|buang IP..."
+  for i in "$@"; do ip_sah "$i" || die "IP tak sah: $i"; done
+  IPT="$G/ips.baru"; cp "$G/ips" "$IPT"   # kerja atas salinan, fail asal tak disentuh kalau ada masalah
+  case "$SUB" in
+    tambah) for i in "$@"; do grep -qx "$i" "$IPT" || echo "$i" >> "$IPT"; done ;;
+    buang) for i in "$@"; do grep -vx "$i" "$IPT" > "$IPT.t"; mv "$IPT.t" "$IPT"; done ;;
+    *) rm -f "$IPT"; die "Guna: bash pusat-vps.sh ip tambah|buang IP..." ;;
+  esac
+  [ -s "$IPT" ] || { rm -f "$IPT"; die "Mesti ada sekurang-kurangnya satu IP dibenarkan. Tiada apa diubah. (Tambah IP lain dulu, baru buang yang ini.)"; }
+  mv "$IPT" "$G/ips"
+  terap_nft
+  echo "SIAP. IP dibenarkan: $(tr '\n' ' ' < "$G/ips")"
+  ;;
+
+*)
+  echo "Guna:  bash pusat-vps.sh pasang IP_VPS [IP_LAIN...] | status | tambah DOMAIN... | buang DOMAIN... | senarai | ip tambah|buang IP..."
+  ;;
+esac
