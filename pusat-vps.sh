@@ -237,12 +237,17 @@ EOF
   echo "Domain dibenarkan: $(wc -l < "$G/domains") domain (lihat: bash pusat-vps.sh senarai)"
   echo
   if [ "$KNOWNPASS" = 1 ]; then
-    echo "LANGKAH SETERUSNYA 1: paste baris ni SEKALI kat ARCA (terminal router):"
+    echo "LANGKAH SETERUSNYA 1: paste baris ni SEKALI kat ARCA (terminal router)."
+    echo "Baris ni muat turun arca-install.sh terus dari GitHub dulu, jadi selamat guna walaupun Arca baru reset/kosong:"
     echo
-    echo "  sh /root/arca-install.sh $IP $SSHUSER $PASS $SP"
+    echo "  wget -O /root/arca-install.sh https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/arca-install.sh && sh /root/arca-install.sh $IP $SSHUSER $PASS $SP"
     echo
   else
-    echo "Akaun $SSHUSER dah ada dan password tak diketahui, jadi tak ditukar. Guna password sedia ada untuk arca-install.sh (port $SP)."
+    echo "Akaun $SSHUSER dah ada dan password tak diketahui, jadi tak ditukar. Kat Arca (lepas reset ke reinstall), paste:"
+    echo
+    echo "  wget -O /root/arca-install.sh https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/arca-install.sh && sh /root/arca-install.sh $IP $SSHUSER PASSWORD_SEDIA_ADA $SP"
+    echo
+    echo "(tukar PASSWORD_SEDIA_ADA dengan password akaun $SSHUSER yang kau dah ada; port $SP)."
   fi
   if [ $MERGE = 1 ]; then
     echo "LANGKAH SETERUSNYA 2: port $SP (SSH) kena terbuka kat firewall penyedia VPS untuk Arca. Port 80/443 kekal terbuka macam autoscript -- customer sedia ada TAK terjejas."
@@ -316,7 +321,17 @@ ip)
   echo "SIAP. IP dibenarkan: $(tr '\n' ' ' < "$G/ips")"
   ;;
 
+papar)   # reprint sahaja baris arca-install.sh (password sedia ada) - bila Arca reset/kosong dan nak sambung balik, tanpa ubah apa-apa kat VPS ni
+  [ -s "$PASSFILE" ] || die "Belum dipasang (tiada password tersimpan). Guna: bash pusat-vps.sh pasang IP_VPS dahulu."
+  PASS=$(cat "$PASSFILE")
+  IP=$(curl -4 -s --max-time 6 ifconfig.me); [ -n "$IP" ] || IP=$(hostname -I | awk '{print $1}')
+  SP=$(ss -tlnp 2>/dev/null | awk '/sshd/ {n=split($4,a,":"); print a[n]}' | sort -nu | head -1); SP=${SP:-22}
+  echo "Paste baris ni kat ARCA (terminal router) - muat turun arca-install.sh dari GitHub dulu, selamat walaupun Arca baru reset/kosong:"
+  echo
+  echo "  wget -O /root/arca-install.sh https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/arca-install.sh && sh /root/arca-install.sh $IP $SSHUSER $PASS $SP"
+  ;;
+
 *)
-  echo "Guna:  bash pusat-vps.sh pasang IP_VPS [IP_LAIN...] | status | tambah DOMAIN... | buang DOMAIN... | senarai | ip tambah|buang IP..."
+  echo "Guna:  bash pusat-vps.sh pasang IP_VPS [IP_LAIN...] | status | tambah DOMAIN... | buang DOMAIN... | senarai | ip tambah|buang IP... | papar"
   ;;
 esac

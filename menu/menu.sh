@@ -366,6 +366,7 @@ kn_pusat() {
     echo " 3) Tambah domain"
     echo " 4) Buang domain"
     echo " 5) Senarai domain/IP"
+    echo " 6) Papar balik command sambung Arca (bila Arca reset/kosong)"
     echo " 0) Kembali"
     echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
     echo -ne "${NC}"
@@ -379,6 +380,7 @@ kn_pusat() {
     3) echo -ne " Domain nak tambah (boleh lebih 1, space): "; read -r d; [ -n "$d" ] && pusat-vps tambah $d ;;
     4) echo -ne " Domain nak buang (boleh lebih 1, space): "; read -r d; [ -n "$d" ] && pusat-vps buang $d ;;
     5) clear ; pusat-vps senarai ;;
+    6) clear ; pusat-vps papar ;;
     *) menu ; return ;;
     esac
     echo ""
