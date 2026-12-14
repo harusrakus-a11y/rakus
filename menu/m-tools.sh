@@ -3237,7 +3237,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 17
+VER = 18
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
@@ -3247,6 +3247,7 @@ GEO_FILE = BASE + "/geocache.json"
 NOTE_FILE = BASE + "/nota.json"
 DEV_FILE = BASE + "/dev.json"
 DEVCFG_FILE = BASE + "/devcfg.json"
+UUID_FILE = BASE + "/uuid-blocks.json"
 XRAY_CFG = os.environ.get("KL_XRAY", "/etc/xray/config.json")
 FILES = BASE + "/files"
 MAX_UPLOAD = 30 * 1024 * 1024
@@ -3326,6 +3327,13 @@ T = {
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "MOD PEMBANGUN ON", "d_k_wd": "DEBUG WAYARLES ON",
         "d_telco": "Telco", "d_ip": "IP", "d_bat": "Bateri", "d_loc": "Lokasi", "d_loc_on": "ON", "d_loc_off": "OFF",
         "d_using": "Guna server", "d_map": "Peta peranti (anggaran drpd IP)",
+        "d_uuid": "UUID/password", "d_hold": "Hold/Block UUID", "d_unhold": "Buka balik", "d_hrs": "jam (0 = tetap)",
+        "d_ublocked": "UUID DISEKAT", "d_uuid_sec": "UUID/akaun di-hold atau block",
+        "d_uuid_add_ph": "UUID/password nak hold/block", "d_uuid_add_btn": "Hold/Block",
+        "d_uuid_none": "Tiada UUID di-hold/block buat masa ini.",
+        "d_uuid_perm": "tetap", "d_uuid_left": "baki",
+        "m_uheld": "UUID di-hold/block. Mana-mana peranti guna UUID ni akan disekat macam biasa.",
+        "m_uunheld": "UUID dibuka semula.",
     },
     "en": {
         "title": "Kancil Song",
@@ -3383,6 +3391,13 @@ T = {
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "DEV OPTIONS ON", "d_k_wd": "WIRELESS DEBUG ON",
         "d_telco": "Carrier", "d_ip": "IP", "d_bat": "Battery", "d_loc": "Location", "d_loc_on": "ON", "d_loc_off": "OFF",
         "d_using": "Using server", "d_map": "Device map (approx. from IP)",
+        "d_uuid": "UUID/password", "d_hold": "Hold/Block UUID", "d_unhold": "Unhold", "d_hrs": "hours (0 = permanent)",
+        "d_ublocked": "UUID BLOCKED", "d_uuid_sec": "Held/blocked UUIDs (accounts)",
+        "d_uuid_add_ph": "UUID/password to hold/block", "d_uuid_add_btn": "Hold/Block",
+        "d_uuid_none": "No UUID currently held/blocked.",
+        "d_uuid_perm": "permanent", "d_uuid_left": "left",
+        "m_uheld": "UUID held/blocked. Any device using this UUID will be blocked as usual.",
+        "m_uunheld": "UUID unheld.",
     },
 }
 
@@ -3546,6 +3561,63 @@ def cfg_save():
     os.replace(tmp, DEVCFG_FILE)
 
 
+uuid_blocks = {}   # uuid (password/id VLESS-VMess) -> {"until": epoch atau 0 = tetap, "since": epoch}
+uuid_dirty = [False]
+
+
+def uuid_load():
+    try:
+        d = json.load(open(UUID_FILE))
+    except Exception:
+        d = {}
+    out = {}
+    if isinstance(d, dict):
+        for k, v in d.items():
+            if isinstance(v, dict) and isinstance(k, str) and 1 <= len(k) <= 48:
+                try:
+                    out[k] = {"until": int(v.get("until") or 0), "since": int(v.get("since") or 0)}
+                except (TypeError, ValueError):
+                    pass
+    uuid_blocks.clear()
+    uuid_blocks.update(out)
+
+
+def uuid_save():
+    tmp = UUID_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(uuid_blocks, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, UUID_FILE)
+
+
+def uuid_blocked(u):
+    """UUID ni sedang di-hold/block? Buang sendiri kalau dah luput tempoh (simpan disk dibuat kemudian
+    oleh dev_flusher - elak tulis fail dalam laluan panas setiap kali app report masuk)."""
+    if not u:
+        return False
+    v = uuid_blocks.get(u)
+    if v is None:
+        return False
+    if v["until"] and int(time.time()) > v["until"]:
+        uuid_blocks.pop(u, None)
+        uuid_dirty[0] = True
+        return False
+    return True
+
+
+def uflush():
+    with lock:
+        if not uuid_dirty[0]:
+            return
+        uuid_dirty[0] = False
+        data = json.dumps(uuid_blocks)
+    tmp = UUID_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(data)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, UUID_FILE)
+
+
 def blocked(e):
     """Disekat? Pilihan pemilik (ov: 1 block, 2 benar) menang atas polisi root."""
     if e["ov"] == 1:
@@ -3557,6 +3629,7 @@ def blocked(e):
 
 def dload():
     cfg_load()
+    uuid_load()
     try:
         d = json.load(open(DEV_FILE))
     except Exception:
@@ -3567,12 +3640,15 @@ def dload():
             if ID32.match(str(k)) and isinstance(e, dict):
                 try:
                     out[k] = {"m": clean(e.get("m", "")), "b": clean(e.get("b", "")), "s": int(e.get("s") or 0), "r": clean(e.get("r", ""), 12),
-                              "x": min(3, max(0, int(e.get("x") or 0))), "k": int(e.get("k") or 0) & 255, "v": clean(e.get("v", ""), 16),
+                              # & 255 dulu potong bit baru (128 busybox, 256 system-writable) - lebarkan mask
+                              # supaya flag baru ni x hilang senyap2 setiap kali server restart.
+                              "x": min(3, max(0, int(e.get("x") or 0))), "k": int(e.get("k") or 0) & 0xFFFF, "v": clean(e.get("v", ""), 16),
                               "t": clean(e.get("t", ""), 30), "ip": clean(e.get("ip", ""), 46),
                               "cc": clean(e.get("cc", ""), 4), "bt": min(100, max(-1, int(e.get("bt") if e.get("bt") is not None else -1))),
                               "lo": 1 if e.get("lo") else 0,
                               "f": [h for h in (e.get("f") or []) if ID32.match(str(h))][:40],
                               "ah": clean(e.get("ah", ""), 80),
+                              "au": clean(e.get("au", ""), 48),
                               "fs": int(e.get("fs") or 0), "ls": int(e.get("ls") or 0),
                               "ov": int(e["ov"]) if e.get("ov") in (0, 1, 2) else (1 if e.get("blk") else 0)}
                 except (TypeError, ValueError):
@@ -3601,6 +3677,10 @@ def dev_flusher():
             dflush()
         except Exception:
             pass
+        try:
+            uflush()
+        except Exception:
+            pass
 
 
 def dev_report(f, ip=""):
@@ -3620,7 +3700,7 @@ def dev_report(f, ip=""):
                 if not old:
                     return {"b": 0, "rd": cfg["rd"]}
                 devs.pop(min(old, key=lambda k: devs[k]["ls"]), None)
-            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "k": 0, "v": "", "t": "", "ip": "", "cc": "", "bt": -1, "lo": 0, "f": [], "ah": "", "fs": now, "ls": now, "ov": 0}
+            e = devs[i] = {"m": "", "b": "", "s": 0, "r": "", "x": 0, "k": 0, "v": "", "t": "", "ip": "", "cc": "", "bt": -1, "lo": 0, "f": [], "ah": "", "au": "", "fs": now, "ls": now, "ov": 0}
         if full:
             e["m"], e["b"], e["r"], e["v"] = clean(one(f, "m")), clean(one(f, "b")), clean(one(f, "r"), 12), clean(one(f, "v"), 16)
             try:
@@ -3647,11 +3727,14 @@ def dev_report(f, ip=""):
             # supaya owner nampak device ni betul2 sambung ke VPS/server mana, walaupun config tu bukan
             # account yg owner kenal (selesaikan kekeliruan "ikut VPS lain").
             e["ah"] = clean(one(f, "ah"), 80)
+            # "au" = UUID/password profile VLESS/VMess/Trojan yg AKTIF skrg — bantu pemilik padan config ni
+            # dgn akaun sendiri, ATAU hold/block akaun yg dikesan dikongsi/bocor (lihat uuid_blocks).
+            e["au"] = clean(one(f, "au"), 48)
         if ip:
             e["ip"] = clean(ip, 46)
         e["ls"] = now
         dev_dirty[0] = True
-        return {"b": 1 if blocked(e) else 0, "rd": cfg["rd"]}
+        return {"b": 1 if (blocked(e) or uuid_blocked(e["au"])) else 0, "rd": cfg["rd"]}
 
 
 def dev_names(e):
@@ -4213,6 +4296,16 @@ def ago(lang, sec):
     return "%d %s" % (sec // 86400, t["d_day"])
 
 
+def dur_txt(sec):
+    """Tempoh ringkas tanpa label 'lalu'/'ago' - untuk baki masa (bukan masa lampau)."""
+    sec = max(0, sec)
+    if sec < 3600:
+        return "%d min" % max(1, sec // 60)
+    if sec < 86400:
+        return "%d j" % (sec // 3600)
+    return "%d h" % (sec // 86400)
+
+
 def dev_html(lang, filt="all", m=""):
     t = T[lang]
     now = int(time.time())
@@ -4257,6 +4350,21 @@ def dev_html(lang, filt="all", m=""):
                  esc(t["d_cfg"]), " checked" if cfg["rd"] else "", esc(t["d_rd"]), esc(t["d_pol"]),
                  sel("allow"), esc(t["d_pol_allow"]), sel("root"), esc(t["d_pol_root"]), sel("maybe"), esc(t["d_pol_maybe"]),
                  esc(t["d_pol_note"]), esc(t["d_save"])))
+    h.append('<form class="card" method="post" action="/devdo"><b>%s</b>'
+             '<input type="text" name="uuidtxt" placeholder="%s" style="width:100%%;margin:4px 0">'
+             '<input type="number" name="hrs" value="24" min="0" style="width:70px" title="%s">'
+             '<button class="x" type="submit" name="a" value="holduuid:_form_">%s</button></form>' % (
+                 esc(t["d_uuid_sec"]), esc(t["d_uuid_add_ph"]), esc(t["d_hrs"]), esc(t["d_uuid_add_btn"])))
+    if uuid_blocks:
+        rows = []
+        for u, v in sorted(uuid_blocks.items(), key=lambda kv: -kv[1]["since"]):
+            left = ("%s %s" % (dur_txt(v["until"] - now), esc(t["d_uuid_left"]))) if v["until"] else esc(t["d_uuid_perm"])
+            rows.append('<div class="r"><code>%s</code> <small>(%s)</small> '
+                        '<button class="g" name="a" value="unholduuid:%s">%s</button></div>' % (
+                            esc(u), left, esc(u), esc(t["d_unhold"])))
+        h.append('<form class="card" method="post" action="/devdo">%s</form>' % "".join(rows))
+    else:
+        h.append('<div class="card s">%s</div>' % esc(t["d_uuid_none"]))
     h.append('<p>%s</p>' % "".join('<a class="fl%s" href="/admin/dev?f=%s">%s</a>' % (" on" if filt == k else "", k, esc(t[lbl]))
                                     for k, lbl in (("all", "d_f_all"), ("root", "d_f_root"), ("nr", "d_f_nr"), ("blk", "d_f_blk"), ("tool", "d_f_tool"))))
     if not items:
@@ -4266,10 +4374,13 @@ def dev_html(lang, filt="all", m=""):
         sub = ("Android %s" % e["r"]) if e["r"] else ""
         badges = ""
         isb = blocked(e)
+        uheld = uuid_blocked(e.get("au", ""))
         if isb:
             badges += '<span class="bd bl">%s%s</span>' % (esc(t["d_blocked"]), (" (%s)" % esc(t["d_by_pol"])) if e["ov"] == 0 else "")
         elif e["ov"] == 2:
             badges += '<span class="bd nw">%s</span>' % esc(t["d_allowed"])
+        if uheld:
+            badges += '<span class="bd bl">%s</span>' % esc(t["d_ublocked"])
         if e["x"] == 3:
             badges += '<span class="bd">%s</span>' % esc(t["d_root_off"])
         elif e["x"] == 2:
@@ -4295,6 +4406,8 @@ def dev_html(lang, filt="all", m=""):
             extra2.append("%s: %s" % (esc(t["d_ip"]), esc(e["ip"])))
         if e.get("ah"):
             extra2.append("%s: %s" % (esc(t["d_using"]), esc(e["ah"])))
+        if e.get("au"):
+            extra2.append("%s: <code>%s</code>" % (esc(t["d_uuid"]), esc(e["au"])))
         if e["bt"] >= 0:
             extra2.append("%s: %d%%" % (esc(t["d_bat"]), e["bt"]))
         extra2.append("%s: %s" % (esc(t["d_loc"]), esc(t["d_loc_on"] if e["lo"] else t["d_loc_off"])))
@@ -4306,6 +4419,13 @@ def dev_html(lang, filt="all", m=""):
                 e["id"], esc(t["d_sure_block"]).replace("'", ""), esc(t["d_block"])))
         if e["ov"] != 0:
             btn += ' <button class="g" name="a" value="reset:%s">%s</button>' % (e["id"], esc(t["d_reset"]))
+        if e.get("au"):
+            if uheld:
+                btn += ' <button class="g" name="a" value="unholduuid:%s">%s</button>' % (esc(e["au"]), esc(t["d_unhold"]))
+            else:
+                btn += (' <input type="number" name="hrs" value="24" min="0" style="width:56px" title="%s">'
+                        ' <button class="x" name="a" value="holduuid:%s">%s</button>') % (
+                    esc(t["d_hrs"]), esc(e["au"]), esc(t["d_hold"]))
         h.append('<form class="card" method="post" action="/devdo"><div><b>%s</b> <small>%s</small></div><div style="margin:6px 0">%s</div>'
                  '<small>%s: %s &middot; %s: %s &middot; %s %s</small>%s<div class="b" style="margin-top:10px">%s '
                  '<button class="g" name="a" value="del:%s" onclick="return confirm(\'%s\')">%s</button></div></form>' % (
@@ -4606,6 +4726,22 @@ class H(BaseHTTPRequestHandler):
                         devs.pop(i, None)
                         code = "ddeleted"
                     dev_dirty[0] = True
+                elif op == "holduuid":
+                    u = clean(one(f, "uuidtxt"), 48) if i == "_form_" else clean(i, 48)
+                    if u:
+                        try:
+                            hrs = max(0, min(24 * 365, int(one(f, "hrs") or 0)))
+                        except ValueError:
+                            hrs = 0
+                        now2 = int(time.time())
+                        uuid_blocks[u] = {"until": (now2 + hrs * 3600) if hrs else 0, "since": now2}
+                        uuid_save()
+                        code = "uheld"
+                elif op == "unholduuid":
+                    u = clean(i, 48)
+                    if uuid_blocks.pop(u, None) is not None:
+                        uuid_save()
+                    code = "uunheld"
             dflush()
             return self._redirect("/admin/dev?m=%s" % code)
         if path == "/nota":
@@ -4827,7 +4963,7 @@ if __name__ == "__main__":
 
 PYEOF
 chmod 700 "$D/server.py"
-echo 17 > "$D/ver"
+echo 18 > "$D/ver"
 echo "$PORT" > "$D/port"
 if [ ! -s "$D/pass" ]; then
   tr -dc 'A-Za-z0-9' </dev/urandom | head -c 14 > "$D/pass"
@@ -5043,7 +5179,7 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "17" ]; then
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "18" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
