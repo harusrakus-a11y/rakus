@@ -3229,7 +3229,7 @@ fi
 command -v python3 >/dev/null 2>&1 || { echo "python3 tak ada"; exit 1; }
 cat > "$D/server.py" <<'PYEOF'
 #!/usr/bin/env python3
-# Panel lagu Kancil v2: /lagu.json (awam, dibaca app), /nota (awam, nota ikut cap jari UUID, boleh ada gambar/video), /dev (app lapor peranti, jawab sekat atau tidak) dan /admin (log masuk, urus lagu, nota dan peranti).
+# Panel lagu Kancil v2: /lagu.json (awam, dibaca app), /nota (awam, nota ikut cap jari UUID ATAU cap jari peranti sendiri - supaya boleh target peranti walaupun x pakai UUID pemilik, boleh ada gambar/video), /dev (app lapor peranti, jawab sekat atau tidak) dan /admin (log masuk, urus lagu, nota dan peranti).
 import os, re, json, time, datetime, secrets, hmac, hashlib, ssl, html, mimetypes, threading, subprocess, shutil, glob, urllib.request, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
@@ -3237,7 +3237,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email.parser import BytesParser
 from email.policy import HTTP
 
-VER = 18
+VER = 19
 BASE = os.environ.get("KL_DIR", "/opt/kancil-lagu")
 PORT_FILE = BASE + "/port"
 PORT = int(os.environ.get("KL_PORT") or (open(PORT_FILE).read().strip() if os.path.exists(PORT_FILE) else "8088"))
@@ -3326,7 +3326,7 @@ T = {
         "d_k_bb": "BUSYBOX", "d_k_sw": "/SYSTEM BOLEH TULIS",
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "MOD PEMBANGUN ON", "d_k_wd": "DEBUG WAYARLES ON",
         "d_telco": "Telco", "d_ip": "IP", "d_bat": "Bateri", "d_loc": "Lokasi", "d_loc_on": "ON", "d_loc_off": "OFF",
-        "d_using": "Guna server", "d_map": "Peta peranti (anggaran drpd IP)",
+        "d_using": "Guna server", "d_map": "Peta peranti (anggaran drpd IP)", "d_note": "Hantar nota", "n_dv": "peranti",
         "d_uuid": "UUID/password", "d_hold": "Hold/Block UUID", "d_unhold": "Buka balik", "d_hrs": "jam (0 = tetap)",
         "d_ublocked": "UUID DISEKAT", "d_uuid_sec": "UUID/akaun di-hold atau block",
         "d_uuid_add_ph": "UUID/password nak hold/block", "d_uuid_add_btn": "Hold/Block",
@@ -3390,7 +3390,7 @@ T = {
         "d_k_bb": "BUSYBOX", "d_k_sw": "/SYSTEM WRITABLE",
         "d_k_usb": "USB DEBUG ON", "d_k_dev": "DEV OPTIONS ON", "d_k_wd": "WIRELESS DEBUG ON",
         "d_telco": "Carrier", "d_ip": "IP", "d_bat": "Battery", "d_loc": "Location", "d_loc_on": "ON", "d_loc_off": "OFF",
-        "d_using": "Using server", "d_map": "Device map (approx. from IP)",
+        "d_using": "Using server", "d_map": "Device map (approx. from IP)", "d_note": "Send note", "n_dv": "device",
         "d_uuid": "UUID/password", "d_hold": "Hold/Block UUID", "d_unhold": "Unhold", "d_hrs": "hours (0 = permanent)",
         "d_ublocked": "UUID BLOCKED", "d_uuid_sec": "Held/blocked UUIDs (accounts)",
         "d_uuid_add_ph": "UUID/password to hold/block", "d_uuid_add_btn": "Hold/Block",
@@ -3785,14 +3785,18 @@ def nload():
         img, ik = media_of(e)
         if t or x or img:
             u = str(e["u"]).strip().lower()
-            out.append({"u": u, "h": uhash(u), "n": str(e.get("n", ""))[:40], "t": t, "x": x, "img": img, "ik": ik, "ts": int(e.get("ts") or 0)})
+            # dv=1: [u] ialah cap jari PERANTI sendiri (ID32, bukan UUID) - target terus tanpa hash
+            # lagi, supaya peranti yg x pakai UUID/config drpd pemilik pun boleh kena nota.
+            dv = 1 if (e.get("dv") == 1 and ID32.match(u)) else 0
+            h = u if dv else uhash(u)
+            out.append({"u": u, "h": h, "dv": dv, "n": str(e.get("n", ""))[:40], "t": t, "x": x, "img": img, "ik": ik, "ts": int(e.get("ts") or 0)})
     return {"all": alln, "list": out[:MAX_NOTES]}
 
 
 def nsave(d):
     tmp = NOTE_FILE + ".tmp"
     with open(tmp, "w") as f:
-        json.dump({"all": d["all"], "list": [{k: e[k] for k in ("u", "n", "t", "x", "img", "ik", "ts")} for e in d["list"]]}, f, ensure_ascii=False)
+        json.dump({"all": d["all"], "list": [{k: e.get(k, 0 if k == "dv" else "") for k in ("u", "n", "t", "x", "img", "ik", "ts", "dv")} for e in d["list"]]}, f, ensure_ascii=False)
     os.chmod(tmp, 0o600)
     os.replace(tmp, NOTE_FILE)
 
@@ -3850,11 +3854,19 @@ def nact(d, f, a, mkurl):
         n = 0
         for line in one(f, "u").splitlines():
             parts = line.strip().split(None, 1)
-            if not parts or not UU_RX.match(parts[0]):
+            if not parts:
                 continue
-            u = parts[0].lower()
+            raw = parts[0].lower()
+            if ID32.match(raw):
+                # cap jari PERANTI terus (bukan UUID) - boleh target walaupun peranti ni
+                # guna config/UUID yg bukan drpd pemilik (x kena recognize sbg akaun sendiri).
+                u, h, dv = raw, raw, 1
+            elif UU_RX.match(parts[0]):
+                u = parts[0].lower()
+                h, dv = uhash(u), 0
+            else:
+                continue
             name = parts[1].strip()[:40] if len(parts) > 1 else ""
-            h = uhash(u)
             if h in idx:
                 e = idx[h]
                 if txt:
@@ -3867,10 +3879,11 @@ def nact(d, f, a, mkurl):
                     e["img"], e["ik"] = img, ik
                 elif rmimg:
                     e["img"], e["ik"] = "", ""
+                e["dv"] = dv
             else:
                 if len(d["list"]) >= MAX_NOTES:
                     return ("nfull", n) if n == 0 else ("nadded", n)
-                e = {"u": u, "h": h, "n": name, "t": txt, "x": xd, "img": img, "ik": ik, "ts": now}
+                e = {"u": u, "h": h, "n": name, "t": txt, "x": xd, "img": img, "ik": ik, "ts": now, "dv": dv}
                 d["list"].append(e)
                 idx[h] = e
             n += 1
@@ -4419,6 +4432,11 @@ def dev_html(lang, filt="all", m=""):
                 e["id"], esc(t["d_sure_block"]).replace("'", ""), esc(t["d_block"])))
         if e["ov"] != 0:
             btn += ' <button class="g" name="a" value="reset:%s">%s</button>' % (e["id"], esc(t["d_reset"]))
+        # pautan "Hantar nota" sentiasa ada (bukan hanya bila "au" ada) - target ikut cap jari
+        # peranti [e["id"]] sendiri, supaya boleh nota peranti walaupun x pakai UUID pemilik.
+        btn += (' <a href="/admin/nota?u=%s&n=%s" style="background:#2b1e0f;color:#ffd9a0;border:1px solid #4a3418;'
+                'padding:8px 11px;border-radius:10px;text-decoration:none;display:inline-block;font-size:15px">%s</a>') % (
+            esc(e["id"]), esc((e["b"] or e["m"])[:40]), esc(t["d_note"]))
         if e.get("au"):
             if uheld:
                 btn += ' <button class="g" name="a" value="unholduuid:%s">%s</button>' % (esc(e["au"]), esc(t["d_unhold"]))
@@ -4489,7 +4507,8 @@ def nota_html(lang, d, m="", pairs=None, prefill_u=""):
     if not d["list"]:
         h.append('<p class="s">%s</p>' % esc(t["n_empty"]))
     for e in sorted(d["list"], key=lambda x: -x["ts"]):
-        who = (esc(e["n"]) + " &middot; " if e["n"] else "") + esc(e["u"][:8]) + "&hellip;" + esc(e["u"][-4:])
+        tag = ('<small>[%s]</small> ' % esc(t["n_dv"])) if e.get("dv") == 1 else ""
+        who = tag + (esc(e["n"]) + " &middot; " if e["n"] else "") + esc(e["u"][:8]) + "&hellip;" + esc(e["u"][-4:])
         extra = ('<br><small>%s: %s</small>' % (esc(t["n_exp_is"]), esc(e["x"]))) if e["x"] else ""
         imgbtn = ('<button class="g" name="a" value="delimg:%s">%s</button>' % (esc(e["h"]), esc(t["n_rmimg_btn"]))) if e["img"] else ""
         h.append('<div class="r"><div class="t"><b>%s</b><span class="nt">%s</span>%s%s</div><div class="b">%s'
