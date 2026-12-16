@@ -5198,7 +5198,9 @@ KANCIL_LAGU_PANEL_EOF
 t_lagu() {
     local p out l pw y was
     # panel versi lama: kemas kini senyap, kekalkan ON/OFF, password dan senarai lagu
-    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "18" ]; then
+    # NOTA: angka ni kena update SETIAP kali "VER = N" dalam server.py (dalam fungsi lagu_install)
+    # ditukar, kalau tak upgrade senyap ni takkan detect versi baru.
+    if lagu_pasang_ok && [ "$(cat /opt/kancil-lagu/ver 2>/dev/null)" != "19" ]; then
         was=off; lagu_on && was=on
         lagu_install "$was" >/dev/null 2>&1
     fi
