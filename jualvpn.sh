@@ -16,6 +16,13 @@ DOMAIN="$(printf '%s' "$DOMAIN" | tr 'A-Z' 'a-z' | sed -E 's#^https?://##; s#/.*
 say() { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
 
+PORT=18088
+if [ -f "$APP/env" ] && grep -q '^JV_PORT=' "$APP/env"; then
+  PORT="$(grep '^JV_PORT=' "$APP/env" | cut -d= -f2)"
+else
+  while (echo > "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; do PORT=$((PORT+1)); done   # lompat port yang dah dipakai
+fi
+
 say "Pasang pakej asas"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null
@@ -34,7 +41,7 @@ fi
 say "Pasang panel"
 mkdir -p "$APP" "$APP/data"
 base64 -d <<'JV_PAYLOAD_EOF' | tar xz -C "$APP"
-H4sIAPQ9JWsC/+y9y3obR7YuWGM+RTq9VUzYAAheRMmUQBUl0TZt3bZI3zbNjS8JJIEUASSETJBi
+H4sIAPg+JWsC/+y9y3obR7YuWGM+RTq9VUzYAAheRMmUQBUl0TZt3bZI3zbNjS8JJIEUASSETJBi
 STzfmfWkZ2fQk/6+MzujnnePu9/kPMF5hP7XWhGZEXkBQElWufYWqywAmXGPFSvWffmTSXNy9Zc/
 9K+Fv+2tLf7En/25vrV5Zzt9J8/XW3c2tv/itP7yCf5mceJP0f00ipJ55Ra9/yf9+/KLtVk8XTsN
 x2vB+MKZXCWDaLy58qXT+KrhdKNeOO7vOLPkrHGXnqy4rvvDzB/+/OKZ03Am/jgYOq/w2x87Pz/Z
@@ -591,9 +598,20 @@ wrKj7WXfEOL6/oGzA5l2dKRL5806I5jKTMRVq+9OnqlBtMQfihrI4jiXssQYUf124z71qU996lOf
 JV_PAYLOAD_EOF
 chmod 700 "$APP/data"
 
+if command -v ss >/dev/null 2>&1; then
+  BUSY="$(ss -tlnp 2>/dev/null | awk '$4 ~ /:(80|443)$/ {print $4" "$NF}' | grep -v '"nginx"' || true)"
+  if [ -n "$BUSY" ]; then
+    echo "Port 80/443 dipakai oleh program lain (bukan nginx):"; echo "$BUSY"
+    echo "Website perlu port 80 dan 443 kosong. Hentikan program itu atau guna VPS lain."; exit 1
+  fi
+fi
+
 say "Tetapan nginx"
 mkdir -p /var/www/jv-acme /etc/nginx/snippets /etc/nginx/conf.d
 rm -f /etc/nginx/sites-enabled/default
+# mod web sahaja: hanya jawab nama domain ini (tidak ganggu server nginx lain). Mod XRAY=1: tangkap semua host (bug host).
+if [ "$XRAY" = 1 ]; then SN="_"; DEF=" default_server"; else SN="$DOMAIN"; DEF=""; fi
+
 cat > /etc/nginx/snippets/jv-proxy.conf <<'JV_NGX_SNIP'
 proxy_pass http://$jv_backend;
 proxy_http_version 1.1;
@@ -608,10 +626,37 @@ proxy_send_timeout 3600s;
 proxy_buffering off;
 JV_NGX_SNIP
 
+# IP pelawat sebenar bila guna Cloudflare (kalau tidak, semua pelanggan nampak sebagai IP Cloudflare)
+cat > /etc/nginx/snippets/jv-realip.conf <<'JV_NGX_RIP'
+real_ip_header CF-Connecting-IP;
+set_real_ip_from 173.245.48.0/20;
+set_real_ip_from 103.21.244.0/22;
+set_real_ip_from 103.22.200.0/22;
+set_real_ip_from 103.31.4.0/22;
+set_real_ip_from 141.101.64.0/18;
+set_real_ip_from 108.162.192.0/18;
+set_real_ip_from 190.93.240.0/20;
+set_real_ip_from 188.114.96.0/20;
+set_real_ip_from 197.234.240.0/22;
+set_real_ip_from 198.41.128.0/17;
+set_real_ip_from 162.158.0.0/15;
+set_real_ip_from 104.16.0.0/13;
+set_real_ip_from 104.24.0.0/14;
+set_real_ip_from 172.64.0.0/13;
+set_real_ip_from 131.0.72.0/22;
+set_real_ip_from 2400:cb00::/32;
+set_real_ip_from 2606:4700::/32;
+set_real_ip_from 2803:f800::/32;
+set_real_ip_from 2405:b500::/32;
+set_real_ip_from 2405:8100::/32;
+set_real_ip_from 2a06:98c0::/29;
+set_real_ip_from 2c0f:f248::/32;
+JV_NGX_RIP
+
 write_nginx() {  # $1 = 1 jika https aktif
   {
     cat <<'JV_NGX_HEAD'
-upstream jv_flask { server 127.0.0.1:8088; }
+upstream jv_flask { server 127.0.0.1:__PORT__; }
 upstream jv_xray  { server 127.0.0.1:10001; }
 map $http_upgrade $jv_backend { default jv_flask; "~*^websocket$" jv_xray; }
 map $http_upgrade $jv_conn { default upgrade; "" close; }
@@ -619,13 +664,20 @@ map "$http_upgrade:$host" $jv_redirect { default 0; ":__DOMAIN__" 1; }
 server {
     server_tokens off;
     client_max_body_size 4m;
-    listen 80 default_server;
-    listen [::]:80 default_server;
-    server_name _;
+    include snippets/jv-realip.conf;
+    listen 80__DEF__;
+    listen [::]:80__DEF__;
+    server_name __SN__;
     location /.well-known/acme-challenge/ { root /var/www/jv-acme; }
     location / {
 JV_NGX_HEAD
-    if [ "$1" = 1 ]; then echo '        if ($jv_redirect) { return 301 https://$host$request_uri; }'; fi
+    if [ "$1" = 1 ]; then
+      cat <<'JV_NGX_RED'
+        set $jv_r $jv_redirect;
+        if ($http_cf_visitor ~ "https") { set $jv_r 0; }
+        if ($jv_r) { return 301 https://$host$request_uri; }
+JV_NGX_RED
+    fi
     cat <<'JV_NGX_MID'
         include snippets/jv-proxy.conf;
     }
@@ -636,9 +688,10 @@ JV_NGX_MID
 server {
     server_tokens off;
     client_max_body_size 4m;
-    listen 443 ssl default_server;
-    listen [::]:443 ssl default_server;
-    server_name _;
+    include snippets/jv-realip.conf;
+    listen 443 ssl__DEF__;
+    listen [::]:443 ssl__DEF__;
+    server_name __SN__;
     ssl_certificate /etc/letsencrypt/live/__DOMAIN__/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/__DOMAIN__/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
@@ -648,7 +701,7 @@ server {
 }
 JV_NGX_SSL
     fi
-  } | sed "s/__DOMAIN__/$DOMAIN/g" | { if [ -f /proc/net/if_inet6 ]; then cat; else sed '/\[::\]/d'; fi; } > /etc/nginx/conf.d/jualvpn.conf
+  } | sed "s/__DOMAIN__/$DOMAIN/g; s/__PORT__/$PORT/g; s/__SN__/$SN/g; s/__DEF__/$DEF/g" | { if [ -f /proc/net/if_inet6 ]; then cat; else sed '/\[::\]/d'; fi; } > /etc/nginx/conf.d/jualvpn.conf
   nginx -t >/dev/null 2>&1 || { nginx -t; echo "Config nginx ralat."; exit 1; }
   systemctl enable nginx >/dev/null 2>&1 || true
   systemctl reload nginx 2>/dev/null || systemctl restart nginx
@@ -676,6 +729,7 @@ JV_DATA=$APP/data
 JV_DOMAIN=$DOMAIN
 JV_HTTPS=$HTTPS
 JV_LOCAL_XRAY=$XRAY
+JV_PORT=$PORT
 JV_ADMIN_PASS=$ADMIN_PASS
 JV_ENV
 chmod 600 "$APP/env"
@@ -690,7 +744,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=$APP
 EnvironmentFile=$APP/env
-ExecStart=$(command -v gunicorn || echo /usr/bin/gunicorn) -w 1 --threads 8 -b 127.0.0.1:8088 --timeout 60 app:app
+ExecStart=$(command -v gunicorn || echo /usr/bin/gunicorn) -w 1 --threads 8 -b 127.0.0.1:$PORT --timeout 60 app:app
 Restart=always
 RestartSec=3
 
@@ -718,8 +772,8 @@ if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep "Status: acti
   ufw allow 22/tcp >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null
 fi
 
-for i in $(seq 1 25); do curl -fs http://127.0.0.1:8088/healthz >/dev/null 2>&1 && break; sleep 1; done
-if ! curl -fs http://127.0.0.1:8088/healthz >/dev/null 2>&1; then
+for i in $(seq 1 25); do curl -fs http://127.0.0.1:$PORT/healthz >/dev/null 2>&1 && break; sleep 1; done
+if ! curl -fs http://127.0.0.1:$PORT/healthz >/dev/null 2>&1; then
   echo "Panel tak mula. Log:"; journalctl -u jualvpn -n 25 --no-pager; exit 1
 fi
 
