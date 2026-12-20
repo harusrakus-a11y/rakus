@@ -30,7 +30,9 @@ PASSFILE=${PASSFILE:-/root/.geo-pass}
 TPORT=1081
 CMD=$1; shift
 
-DOMAIN_LALAI="linearjitp-playback.astro.com.my d25tgymtnqzu8s.cloudfront.net d1k2us671qcoau.cloudfront.net rtm.gov.my glueapi.io jpj.gov.my zuscoffee.com netflix.com nflxvideo.net nflximg.net nflxso.net nflxext.com tiktok.com tiktokv.com axprod.net staevent.xyz tonton.com.my ott-1.xyz go-ott.xyz ott-nav.com"
+DOMAIN_LALAI="linearjitp-playback.astro.com.my d25tgymtnqzu8s.cloudfront.net d1k2us671qcoau.cloudfront.net rtm.gov.my glueapi.io jpj.gov.my zuscoffee.com netflix.com nflxvideo.net nflximg.net nflxso.net nflxext.com axprod.net staevent.xyz tonton.com.my ott-1.xyz go-ott.xyz ott-nav.com pizzahut.com.my mpaasgw.tngdigital.com.my portal.uum.edu.my shopee.com.my shopeepay.com.my airpay.com.my seamoney.com monee.com spaylater.shopee.com.my maybank2u.com.my maybank.com.my cimbclicks.com.my cimb.com.my pbebank.com publicbank.com.my rhbgroup.com hongleongconnect.my hlb.com.my ambank.com.my bankislam.biz bankislam.com.my bsn.com.my touchngo.com.my grab.com boostpay.my fpx.com.my celcom.com.my digi.com.my celcomdigi.com.my maxis.com.my hotlink.com.my u.com.my yes.my moe.gov.my delima.edu.my idme.moe.gov.my sapsnkra.moe.gov.my eprestasi.moe.gov.my splkpm.moe.gov.my apdm.moe.gov.my hrmis2.gov.my sps.moe.gov.my moe-dl.edu.my astro.com.my astrogo.com.my astrogx.com astrogxcdn.com sooka.my stadiumastro.com umax.com.my dtv.com.my akamaihd.net akamaized.net unifi.com.my mptv.com.my xtra.com.my disneyplus.com disney-plus.net bamgrid.com primevideo.com amazonvideo.com pv-cdn.net hotstar.com hotstar.imgix.net viu.com hbo.com hbomax.com hbomaxcdn.com googlevideo.com gvt1.com gvt2.com edgekey.net edgesuite.net cloudfront.net"
+# PERHATIAN: tiktok.com/tiktokv.com SENGAJA tak dimasukkan -- Arca (tunnel rumah) tak larat tahan burst
+# sambungan TikTok Live, biar ikut laluan terus/VPS. Jangan tambah balik tiktok kat sini.
 
 cat > /tmp/pusat_py.py <<'PYEOF'
 import sys, json, re
@@ -90,6 +92,18 @@ elif mod == "gabung":
             lambda mm: mm.group(1) + "\n          " + domlist + "\n        " + mm.group(3),
             s, count=1, flags=re.S
         )
+
+    # Geoip:my -- IP mana-mana yang registered Malaysia pun ikut arca_out juga (catch-all,
+    # tambahan kepada senarai domain di atas). Kena ada geoip.dat PENUH kat VPS (bukan versi
+    # stripped-down) -- kalau "xray run -test" fail disebabkan geoip:my, mungkin geoip.dat
+    # kena ganti versi penuh dari github.com/Loyalsoldier/v2ray-rules-dat.
+    if '"geoip:my"' not in s:
+        m = re.search(r'(\{\s*"type"\s*:\s*"field"\s*,\s*"domain"\s*:\s*\[.*?\]\s*,\s*"outboundTag"\s*:\s*"arca_out"\s*\})', s, re.S)
+        if m:
+            ip_rule = (',\n      {\n        "type": "field",\n        "ip": [\n          "geoip:my"\n        ],\n'
+                       '        "outboundTag": "arca_out"\n      }')
+            s = s[:m.end(1)] + ip_rule + s[m.end(1):]
+
     open(path, "w", encoding="utf-8").write(s)
     print("OK")
 PYEOF
