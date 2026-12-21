@@ -373,6 +373,7 @@ kn_pusat() {
     echo "10) Cek reputasi IP VPS (proxy/hosting/blacklist)"
     echo "11) Speedtest VPS (latency + bandwidth)"
     echo "12) Scan trafik customer (domain yang dibuka)"
+    echo "13) Settle gap VPS baru (arca-bootstrap: outbound/sniffing/rules/geoip/marker/nginx)"
     echo " 0) Kembali"
     echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
     echo -ne "${NC}"
@@ -452,6 +453,17 @@ kn_pusat() {
        else
            rm -f /tmp/scan-trafik.new
            echo " Tak dapat muat turun. Pastikan scan-trafik.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    13) clear
+       rm -f /tmp/arca-bootstrap.new
+       if wget -q -T 8 -t 1 -O /tmp/arca-bootstrap.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/arca-bootstrap.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/arca-bootstrap.new 2>/dev/null)" = "#!" ] && bash -n /tmp/arca-bootstrap.new 2>/dev/null; then
+           mv /tmp/arca-bootstrap.new /usr/local/bin/arca-bootstrap && chmod +x /usr/local/bin/arca-bootstrap
+           arca-bootstrap
+       else
+           rm -f /tmp/arca-bootstrap.new
+           echo " Tak dapat muat turun. Pastikan arca-bootstrap.sh dah ada kat GitHub (root repo)."
        fi
        ;;
     *) menu ; return ;;
