@@ -372,6 +372,7 @@ kn_pusat() {
     echo " 9) Restore config dari fail backup"
     echo "10) Cek reputasi IP VPS (proxy/hosting/blacklist)"
     echo "11) Speedtest VPS (latency + bandwidth)"
+    echo "12) Scan trafik customer (domain yang dibuka)"
     echo " 0) Kembali"
     echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
     echo -ne "${NC}"
@@ -440,6 +441,17 @@ kn_pusat() {
        else
            rm -f /tmp/speedtest-vps.new
            echo " Tak dapat muat turun. Pastikan speedtest-vps.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    12) clear
+       rm -f /tmp/scan-trafik.new
+       if wget -q -T 8 -t 1 -O /tmp/scan-trafik.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/scan-trafik.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/scan-trafik.new 2>/dev/null)" = "#!" ] && bash -n /tmp/scan-trafik.new 2>/dev/null; then
+           mv /tmp/scan-trafik.new /usr/local/bin/scan-trafik && chmod +x /usr/local/bin/scan-trafik
+           scan-trafik
+       else
+           rm -f /tmp/scan-trafik.new
+           echo " Tak dapat muat turun. Pastikan scan-trafik.sh dah ada kat GitHub (root repo)."
        fi
        ;;
     *) menu ; return ;;
