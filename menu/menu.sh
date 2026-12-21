@@ -367,6 +367,11 @@ kn_pusat() {
     echo " 4) Buang domain"
     echo " 5) Senarai domain/IP"
     echo " 6) Papar balik command sambung Arca (bila Arca reset/kosong)"
+    echo " 7) Scan - test domain betul2 ikut Arca ke tak"
+    echo " 8) Backup config (xray + geo-pusat)"
+    echo " 9) Restore config dari fail backup"
+    echo "10) Cek reputasi IP VPS (proxy/hosting/blacklist)"
+    echo "11) Speedtest VPS (latency + bandwidth)"
     echo " 0) Kembali"
     echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
     echo -ne "${NC}"
@@ -381,6 +386,62 @@ kn_pusat() {
     4) echo -ne " Domain nak buang (boleh lebih 1, space): "; read -r d; [ -n "$d" ] && pusat-vps buang $d ;;
     5) clear ; pusat-vps senarai ;;
     6) clear ; pusat-vps papar ;;
+    7) clear
+       rm -f /tmp/scan-arca.new
+       if wget -q -T 8 -t 1 -O /tmp/scan-arca.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/scan-arca.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/scan-arca.new 2>/dev/null)" = "#!" ] && bash -n /tmp/scan-arca.new 2>/dev/null; then
+           mv /tmp/scan-arca.new /usr/local/bin/scan-arca && chmod +x /usr/local/bin/scan-arca
+           scan-arca
+       else
+           rm -f /tmp/scan-arca.new
+           echo " Tak dapat muat turun. Pastikan scan-arca.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    8) clear
+       rm -f /tmp/backup-pusat.new
+       if wget -q -T 8 -t 1 -O /tmp/backup-pusat.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/backup-pusat.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/backup-pusat.new 2>/dev/null)" = "#!" ] && bash -n /tmp/backup-pusat.new 2>/dev/null; then
+           mv /tmp/backup-pusat.new /usr/local/bin/backup-pusat && chmod +x /usr/local/bin/backup-pusat
+           backup-pusat
+       else
+           rm -f /tmp/backup-pusat.new
+           echo " Tak dapat muat turun. Pastikan backup-pusat.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    9) clear
+       rm -f /tmp/backup-pusat.new
+       if wget -q -T 8 -t 1 -O /tmp/backup-pusat.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/backup-pusat.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/backup-pusat.new 2>/dev/null)" = "#!" ] && bash -n /tmp/backup-pusat.new 2>/dev/null; then
+           mv /tmp/backup-pusat.new /usr/local/bin/backup-pusat && chmod +x /usr/local/bin/backup-pusat
+           echo -ne " Nama fail backup nak restore: "; read -r bf
+           [ -n "$bf" ] && backup-pusat restore "$bf"
+       else
+           rm -f /tmp/backup-pusat.new
+           echo " Tak dapat muat turun. Pastikan backup-pusat.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    10) clear
+       rm -f /tmp/cek-reputasi.new
+       if wget -q -T 8 -t 1 -O /tmp/cek-reputasi.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/cek-reputasi.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/cek-reputasi.new 2>/dev/null)" = "#!" ] && bash -n /tmp/cek-reputasi.new 2>/dev/null; then
+           mv /tmp/cek-reputasi.new /usr/local/bin/cek-reputasi && chmod +x /usr/local/bin/cek-reputasi
+           cek-reputasi
+       else
+           rm -f /tmp/cek-reputasi.new
+           echo " Tak dapat muat turun. Pastikan cek-reputasi.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    11) clear
+       rm -f /tmp/speedtest-vps.new
+       if wget -q -T 8 -t 1 -O /tmp/speedtest-vps.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/speedtest-vps.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/speedtest-vps.new 2>/dev/null)" = "#!" ] && bash -n /tmp/speedtest-vps.new 2>/dev/null; then
+           mv /tmp/speedtest-vps.new /usr/local/bin/speedtest-vps && chmod +x /usr/local/bin/speedtest-vps
+           speedtest-vps
+       else
+           rm -f /tmp/speedtest-vps.new
+           echo " Tak dapat muat turun. Pastikan speedtest-vps.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
     *) menu ; return ;;
     esac
     echo ""
