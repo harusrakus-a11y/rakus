@@ -1,9 +1,11 @@
 #!/bin/bash
-# pusat-vps.sh v1.3  (EKSPERIMEN)
+# pusat-vps.sh v1.4  (EKSPERIMEN)
 # SERVER TENGAH untuk Smart DNS. Boleh jalan atas VPS KOSONG (mod standalone, config Xray sendiri + firewall nft
 # kunci IP) ATAU atas VPS yang DAH ADA autoscript (mod GABUNG: domain disambung ke config Xray autoscript sedia
 # ada, firewall/nft TAK disentuh supaya customer autoscript sedia ada tak terputus).
 # Ia terima sambungan HTTPS/HTTP, baca nama domain (SNI), dan hantar domain dalam senarai ke Arca melalui tunnel.
+# v1.4: "pasang" terus auto-settle gap (arca-bootstrap: outbound/sniffing/rules/geoip/marker/nginx) kat
+#       penghujung install -- satu command je dah cukup untuk VPS baru sedia login Arca dan ikut laluan.
 #
 #   bash pusat-vps.sh pasang IP_VPS [IP_LAIN...]   pasang (auto-detect standalone/gabung)
 #   bash pusat-vps.sh status                       semak Xray, mod, tunnel Arca dan ujian laluan
@@ -240,6 +242,20 @@ EOF
     systemctl daemon-reload
     systemctl enable --now xray >/dev/null 2>&1
     systemctl enable geo-pusat-nft >/dev/null 2>&1
+  fi
+
+  # Settle gap VPS baru terus (outbound/sniffing/rules/geoip/marker/nginx) supaya "pasang" sahaja dah cukup
+  # -- server terus sedia untuk Arca login, tak payah run arca-bootstrap berasing lagi.
+  echo
+  echo "Settle gap VPS baru (outbound/sniffing/rules/geoip/marker/nginx)..."
+  rm -f /tmp/arca-bootstrap.new
+  if wget -q -T 8 -t 1 -O /tmp/arca-bootstrap.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/arca-bootstrap.sh" 2>/dev/null \
+     && [ "$(head -c2 /tmp/arca-bootstrap.new 2>/dev/null)" = "#!" ] && bash -n /tmp/arca-bootstrap.new 2>/dev/null; then
+    mv /tmp/arca-bootstrap.new /usr/local/bin/arca-bootstrap && chmod +x /usr/local/bin/arca-bootstrap
+    arca-bootstrap || echo "  AMARAN: arca-bootstrap jumpa masalah, tapi server tengah tetap siap. Boleh cuba run \"arca-bootstrap\" semula lepas ni."
+  else
+    rm -f /tmp/arca-bootstrap.new
+    echo "  AMARAN: tak dapat muat turun arca-bootstrap.sh (semak internet VPS ke github.com). Run menu PUSAT (13) atau \"arca-bootstrap\" lepas ni."
   fi
 
   IP=$(curl -4 -s --max-time 6 ifconfig.me); [ -n "$IP" ] || IP=$(hostname -I | awk '{print $1}')
