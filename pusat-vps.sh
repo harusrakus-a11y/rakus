@@ -361,7 +361,14 @@ papar)   # reprint sahaja baris arca-install.sh (password sedia ada) - bila Arca
   echo "  wget -O /root/arca-install.sh https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/arca-install.sh && sh /root/arca-install.sh $IP $SSHUSER $PASS $SP"
   ;;
 
+arca-ssh)   # SSH terus masuk shell Arca (router) guna SOCKS proxy tunnel sedia ada (127.0.0.1:$TPORT -> socks Arca),
+            # tak buka tunnel/port baru -- reuse laluan yang dah sambung. Password bila diminta: root Arca sendiri.
+  command -v ncat >/dev/null 2>&1 || apt-get install -y ncat >/dev/null 2>&1
+  command -v ncat >/dev/null 2>&1 || die "Gagal pasang ncat. Pasang manual: apt-get install -y ncat"
+  exec ssh -o ProxyCommand="ncat --proxy-type socks5 --proxy 127.0.0.1:$TPORT %h %p" -p 22 root@127.0.0.1
+  ;;
+
 *)
-  echo "Guna:  bash pusat-vps.sh pasang IP_VPS [IP_LAIN...] | status | tambah DOMAIN... | buang DOMAIN... | senarai | ip tambah|buang IP... | papar"
+  echo "Guna:  bash pusat-vps.sh pasang IP_VPS [IP_LAIN...] | status | tambah DOMAIN... | buang DOMAIN... | senarai | ip tambah|buang IP... | papar | arca-ssh"
   ;;
 esac
