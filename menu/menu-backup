@@ -18,7 +18,7 @@ LIGHT='\033[0;37m'
 grenbo="\e[92;1m"
 red() { echo -e "\\033[32;1m${*}\\033[0m"; }
 # Getting
-ipsaya=$(curl -sS ipv4.icanhazip.com)
+ipsaya=$(hostname -I | awk '{print $1}')
 data_server=$(curl -v --insecure --silent https://google.com/ 2>&1 | grep Date | sed -e 's/< Date: //')
 date_list=$(date +"%Y-%m-%d" -d "$data_server")
 data_ip="https://raw.githubusercontent.com/harusrakus-a11y/ijin/refs/heads/main/akses"

@@ -50,7 +50,7 @@ loading() {
 # System Information
 domain=$(cat /etc/xray/domain)
 WKT=$(curl -s ipinfo.io/timezone)
-IPVPS=$(curl -s ipv4.icanhazip.com)
+IPVPS=$(hostname -I | awk '{print $1}')
 tram=$(free -m | awk 'NR==2 {print $2}')
 swap=$(free -m | awk 'NR==4 {print $2}')
 freq=$(awk -F: ' /cpu MHz/ {freq=$2} END {print freq}' /proc/cpuinfo)

@@ -29,7 +29,7 @@ spinner() {
 # --- PERSIAPAN ---
 clear
 echo -e "${GREEN}Mempersiapkan proses backup...${NC}"
-IP=$(curl -sS ipv4.icanhazip.com)
+IP=$(hostname -I | awk '{print $1}')
 domain=$(cat /etc/xray/domain 2>/dev/null || echo "Tidak ada domain")
 timestamp=$(date +"%Y%m%d_%H%M%S")
 

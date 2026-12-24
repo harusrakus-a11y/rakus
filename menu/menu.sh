@@ -39,7 +39,7 @@ if [ -z "$permission_file" ]; then
     exit 1
 fi
 
-IP_VPS=$(curl -s --connect-timeout 5 ipv4.icanhazip.com)
+IP_VPS=$(hostname -I | awk '{print $1}')
 
 echo -e "${GREEN}Memeriksa lesen...${NC}"
 if check_ip_and_get_info "$IP_VPS"; then
@@ -276,6 +276,7 @@ kn_item2 "05" "BACKUP"   "10" "SETTING"
 kn_item2 "11" "BOT TG"   "12" "ONLINE"
 kn_item2 "13" "TOOLS"    "14" "ARCA"
 kn_item2 "16" "PUSAT"    "00" "KELUAR"
+    kn_item1 "17" "DNS CUSTOM"
 kn_mid
 kn_row "Trafik" "hari ini $T_DAY"
 kn_cont "bulan ini $T_MON"
@@ -343,6 +344,34 @@ kn_arca() {
 }
 
 # PUSAT: sambung VPS ni terus ke Arca (pasang/status/tambah/buang/senarai), pasang dan kemas kini sendiri macam TOOLS
+kn_dns() {
+    clear
+    ST=$(python3 /usr/local/bin/xray-dns-toggle.py status 2>/dev/null)
+    echo -e " ${WH}=== DNS CUSTOM (semua akaun VLESS/VMESS/TROJAN) ===${NC}"
+    echo " Status sekarang: $ST"
+    echo " Pasang kat VPS baru: curl -fsSL https://raw.githubusercontent.com/harusrakus-a11y/rakus/main/apply-dns-feature.sh | bash"
+    echo " 1) ON - masuk/tukar DNS"
+    echo " 2) OFF"
+    echo " 0) Kembali"
+    echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
+    echo -ne "${NC}"
+    case "$a" in
+    1) echo -ne " DNS server nak guna (contoh 1.1.1.1 atau https://...): "; read -r d
+       if [ -n "$d" ]; then
+           echo " Tengah proses..."
+           python3 /usr/local/bin/xray-dns-toggle.py on "$d"
+       fi
+       ;;
+    2) echo " Tengah proses..."
+       python3 /usr/local/bin/xray-dns-toggle.py off
+       ;;
+    0) menu; return ;;
+    *) ;;
+    esac
+    echo ""
+    read -n 1 -s -r -p " Tekan sebarang kekunci untuk kembali"
+    menu
+}
 kn_pusat() {
     rm -f /tmp/pusat-vps.new
     if wget -q -T 8 -t 1 -O /tmp/pusat-vps.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/pusat-vps.sh" 2>/dev/null \
@@ -491,6 +520,7 @@ case $opt in
 13 | 13) clear ; kn_tools ;;
 14 | 14) clear ; kn_arca ;;
 16 | 16) clear ; kn_pusat ;;
+17 | 17) clear ; kn_dns ;;
 15 | 15) clear ; admin ;;
 00 | 0 | x | X) clear ; exit 0 ;;
 *) clear ; menu ;;

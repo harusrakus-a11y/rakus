@@ -68,7 +68,7 @@ echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━�
 fi
 
 # Ambil IP VPS
-IP_VPS=$(curl -s --connect-timeout 5 ipv4.icanhazip.com)
+IP_VPS=$(hostname -I | awk '{print $1}')
 
 # Lakukan pengecekan lisensi
 echo -e "${GREEN}⌛ Memeriksa lisensi untuk IP: $IP_VPS...${NC}"

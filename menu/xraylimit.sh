@@ -18,7 +18,7 @@ bash2=$( pgrep bash | wc -l )
 if [[ $bash2 -gt "20" ]]; then
 killall bash
 fi
-inaIP=$(wget -qO- ipv4.icanhazip.com)
+inaIP=$(hostname -I | awk '{print $1}')
 timenow=$(date +%T" WIB")
 TIMES="10"
 CHATID=$(cat /etc/perlogin/id)

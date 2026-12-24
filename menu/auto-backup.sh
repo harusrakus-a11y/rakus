@@ -7,7 +7,7 @@ COLOR1="$(cat /etc/phreakers/theme/$colornow | grep -w "TEXT" | cut -d: -f2|sed 
 COLBG1="$(cat /etc/phreakers/theme/$colornow | grep -w "BG" | cut -d: -f2|sed 's/ //g')"
 WH='\033[1;37m'
 
-IP=$(curl -sS ipv4.icanhazip.com);
+IP=$(hostname -I | awk '{print $1}')
 date=$(date +"%Y-%m-%d")
 time=$(date +'%H:%M:%S')
 domain=$(cat /etc/xray/domain)

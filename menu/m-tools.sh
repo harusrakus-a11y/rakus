@@ -1668,7 +1668,7 @@ uji_domain() {
         kn_foot; kn_pause; return
     fi
     printf '%b│%b Sila tunggu...\n' "$COLOR1" "$NC"
-    ip=$(curl -s4 -m 6 ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
+    ip=$(hostname -I | awk '{print $1}')
     [ -z "$ip" ] && ip=$(curl -s4 -m 6 api.ipify.org 2>/dev/null | tr -d '[:space:]')
     a=$(dns_a "$domain")
     sub="uji-${RANDOM}.${domain}"; sa=$(dns_a "$sub")
