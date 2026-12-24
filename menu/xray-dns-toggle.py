@@ -20,7 +20,10 @@ def current_dns():
     m = re.search(r'"dns"\s*:\s*\{[^{}]*\}', read(), re.S)
     if not m:
         return None
-    servers = re.findall(r'"([^"]+)"', m.group(0).split(":", 1)[1])
+    sm = re.search(r'"servers"\s*:\s*\[([^\]]*)\]', m.group(0), re.S)
+    if not sm:
+        return None
+    servers = re.findall(r'"([^"]+)"', sm.group(1))
     servers = [s for s in servers if s != "localhost"]
     return servers[0] if servers else None
 

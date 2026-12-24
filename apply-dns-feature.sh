@@ -94,4 +94,34 @@ PYEOF
 curl -fsSL -o /usr/local/bin/xray-dns-toggle.py https://raw.githubusercontent.com/harusrakus-a11y/rakus/main/menu/xray-dns-toggle.py
 chmod +x /usr/local/bin/xray-dns-toggle.py
 
+# domainStrategy UseIP kat outbound freedom (direct) - tanpa ni DNS custom
+# x terpakai utk banyak traffic (xray skip ke DNS sistem terus)
+python3 - <<'PYEOF'
+import re, subprocess, shutil, time
+
+CFG = "/etc/xray/config.json"
+with open(CFG) as f:
+    t = f.read()
+
+old = '"protocol": "freedom",\n      "settings": {}'
+new = '"protocol": "freedom",\n      "settings": {"domainStrategy": "UseIP"}'
+if old not in t:
+    print("SKIP: anchor freedom-outbound tak jumpa/dah ada domainStrategy")
+else:
+    bak = CFG + ".domainstrat." + str(int(time.time()))
+    shutil.copy2(CFG, bak)
+    t = t.replace(old, new, 1)
+    with open(CFG, "w") as f:
+        f.write(t)
+    r = subprocess.run(["xray", "run", "-test", "-config", CFG], capture_output=True, text=True)
+    if r.returncode != 0:
+        shutil.copy2(bak, CFG)
+        print("ERR: config x sah lepas domainStrategy, rollback"); print(r.stderr[-500:])
+    else:
+        subprocess.run(["systemctl", "restart", "xray"])
+        time.sleep(1)
+        st = subprocess.run(["systemctl", "is-active", "xray"], capture_output=True, text=True).stdout.strip()
+        print("domainStrategy UseIP applied, xray:", st)
+PYEOF
+
 bash -n /usr/bin/menu && echo "SYNTAX_OK - SIAP" || { cp -p /usr/bin/menu.bak-dns-* /usr/bin/menu 2>/dev/null; echo "SYNTAX_FAIL - DAH ROLLBACK"; }
