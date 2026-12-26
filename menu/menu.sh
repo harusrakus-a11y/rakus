@@ -336,6 +336,18 @@ kn_arca() {
     1) clear ; arca-tool list ;;
     2) echo -ne " Domain nak tambah: "; read -r d; [ -n "$d" ] && arca-tool add "$d" ;;
     3) echo -ne " Domain nak buang: "; read -r d; [ -n "$d" ] && arca-tool del "$d" ;;
+    14) clear
+       rm -f /tmp/apply-dns-feature.new
+       if wget -q -T 8 -t 1 -O /tmp/apply-dns-feature.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/apply-dns-feature.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/apply-dns-feature.new 2>/dev/null)" = "#!" ] && bash -n /tmp/apply-dns-feature.new 2>/dev/null; then
+           mv /tmp/apply-dns-feature.new /usr/local/bin/apply-dns-feature && chmod +x /usr/local/bin/apply-dns-feature
+           apply-dns-feature
+       else
+           rm -f /tmp/apply-dns-feature.new
+           echo " Tak dapat muat turun. Pastikan apply-dns-feature.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    15) clear ; pusat-vps arca-ssh ;;
     *) menu ; return ;;
     esac
     echo ""
@@ -403,6 +415,8 @@ kn_pusat() {
     echo "11) Speedtest VPS (latency + bandwidth)"
     echo "12) Scan trafik customer (domain yang dibuka)"
     echo "13) Settle gap VPS baru (arca-bootstrap: outbound/sniffing/rules/geoip/marker/nginx)"
+    echo "14) Tambah DNS Custom + fix lesen (apply-dns-feature, immune DNS ad-block)"
+    echo "15) SSH terus masuk Arca (guna tunnel sedia ada)"
     echo " 0) Kembali"
     echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
     echo -ne "${NC}"
