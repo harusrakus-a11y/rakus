@@ -170,21 +170,24 @@ fi
 systemctl restart xray && echo "XRAY_OK"
 systemctl is-active xray
 
-# ===== 6) nginx cert hilang -> self-signed =====
+# ===== 6) nginx cert hilang -> self-signed (semak SEMUA fail conf, bukan satu je) =====
 if command -v nginx >/dev/null 2>&1; then
-    CONF=$(grep -rl "ssl_certificate " /etc/nginx/ 2>/dev/null | head -1)
-    if [ -n "$CONF" ]; then
+    FIXED=0
+    for CONF in $(grep -rl "ssl_certificate " /etc/nginx/ 2>/dev/null); do
         CRT=$(grep -m1 "ssl_certificate " "$CONF" | awk '{print $2}' | tr -d ';')
         KEY=$(grep -m1 "ssl_certificate_key " "$CONF" | awk '{print $2}' | tr -d ';')
-        if [ -n "$CRT" ] && [ ! -f "$CRT" ]; then
-            echo "Nginx cert hilang, generate self-signed..."
+        if [ -n "$CRT" ] && [ ! -s "$CRT" ]; then
+            echo "Nginx cert hilang ($CONF -> $CRT), generate self-signed..."
             mkdir -p "$(dirname "$CRT")" "$(dirname "$KEY")"
             openssl req -x509 -nodes -newkey rsa:2048 -keyout "$KEY" -out "$CRT" -days 3650 -subj "/CN=localhost" 2>/dev/null
-            if nginx -t 2>/tmp/nginx_test.log; then
-                systemctl restart nginx && echo "NGINX_CERT_OK"
-            else
-                echo "AMARAN: nginx -t gagal, semak manual:"; cat /tmp/nginx_test.log
-            fi
+            FIXED=1
+        fi
+    done
+    if [ "$FIXED" = 1 ]; then
+        if nginx -t 2>/tmp/nginx_test.log; then
+            systemctl restart nginx && echo "NGINX_CERT_OK"
+        else
+            echo "AMARAN: nginx -t gagal, semak manual:"; cat /tmp/nginx_test.log
         fi
     fi
 fi

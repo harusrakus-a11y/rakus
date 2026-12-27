@@ -100,6 +100,13 @@ chmod +x /root/.acme.sh/acme.sh
 /root/.acme.sh/acme.sh --issue -d $domain --standalone -k ec-256
 ~/.acme.sh/acme.sh --installcert -d $domain --fullchainpath /etc/xray/xray.crt --keypath /etc/xray/xray.key --ecc
 
+# ACME/Let's Encrypt gagal (domain tak sah/belum point) -> nginx tetap perlukan cert utk start,
+# generate self-signed sementara supaya install tak tersekat & nginx hidup
+if [ ! -s /etc/xray/xray.crt ] || [ ! -s /etc/xray/xray.key ]; then
+  echo "ACME gagal (domain $domain tak sah/belum point) - generate self-signed sementara..."
+  openssl req -x509 -nodes -newkey rsa:2048 -keyout /etc/xray/xray.key -out /etc/xray/xray.crt -days 3650 -subj "/CN=localhost" 2>/dev/null
+fi
+
 # nginx renew ssl
 echo -n '#!/bin/bash
 /etc/init.d/nginx stop
