@@ -1,22 +1,32 @@
 #!/bin/bash
-# dns-geo.sh v1.0
+# dns-geo.sh v1.1
 # VPS DNS untuk Smart DNS: bila customer set DNS peranti/router dia = IP VPS ni, domain dalam senarai
 # (Netflix, Astro, bank MY, dll - senarai sama macam pusat-vps.sh) akan dijawab terus dengan IP_PUSAT
 # (VPS yang dah jalan pusat-vps.sh - boleh VPS ni sendiri, atau VPS lain). Pusat tu yang terima
-# sambungan, baca SNI, dan hantar ke Arca. Domain LAIN semua terus resolve normal (forward ke DNS
+# sambungan, baca SNI, dan hantar ke laluan luar. Domain LAIN semua terus resolve normal (forward ke DNS
 # awam) - internet customer lain tak terjejas, dan customer tak nampak pun domain/config kat sini,
 # cuma letak 1 IP je kat setting DNS dia.
+#
+# Senarai domain TAK disimpan plaintext kat disk - disimpan enkripsi ($G/domains.enc). Fail dnsmasq
+# yang dnsmasq baca terus (ada "address=/domain/ip" literal) pula disimpan kat /dev/shm (RAM, tmpfs),
+# bukan disk - hilang automatik lepas reboot. $CONF kat /etc/dnsmasq.d/ cuma pointer statik
+# ("conf-file=...") yang tak reveal domain apa-apa pun. ExecStartPre (drop-in systemd, lihat
+# subcommand "_jana") jana balik fail /dev/shm tu sebelum dnsmasq start lepas reboot.
 #
 #   bash dns-geo.sh pasang IP_PUSAT      pasang dnsmasq; domain dlm senarai -> IP_PUSAT
 #   bash dns-geo.sh tambah DOMAIN...     tambah domain
 #   bash dns-geo.sh buang DOMAIN...      buang domain
 #   bash dns-geo.sh senarai              senarai domain + IP pusat
 #   bash dns-geo.sh status               semak dnsmasq jalan, port 53, bilangan domain
+#   bash dns-geo.sh hidup                hidupkan balik Smart DNS (lepas dimatikan)
+#   bash dns-geo.sh mati                 matikan Smart DNS (dnsmasq stop, tak jawab DNS lagi)
 die(){ echo "RALAT: $*"; exit 1; }
 [ "$(id -u)" = 0 ] || die "Run sebagai root."
 
 G=/etc/geo-dns
-CONF=/etc/dnsmasq.d/geo-dns.conf
+CONF=/etc/dnsmasq.d/geo-dns.conf      # stub statik SAHAJA - cuma "conf-file=..." pointer, tak reveal domain
+LIVE=/dev/shm/.geo-dns-live.conf      # fail SEBENAR (address=/domain/ip) - RAM/tmpfs, bukan disk
+ENCF="$G/domains.enc"                 # senarai domain disimpan ENCRYPTED kat sini (bukan plaintext)
 PUSATFILE="$G/pusat-ip"
 CMD=$1; shift
 
@@ -25,26 +35,74 @@ DOMAIN_LALAI="linearjitp-playback.astro.com.my d25tgymtnqzu8s.cloudfront.net d1k
 ip_sah() { echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && [ "$(echo "$1" | awk -F. '{ok=1; for(i=1;i<=4;i++) if($i>255) ok=0; print ok}')" = 1 ]; }
 domain_sah() { echo "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'; }
 
+# --- enkripsi senarai domain kat rehat (at-rest) - kunci TAK disimpan dlm fail berasingan (elak orang
+# jumpa kunci sebelah fail .enc terus), sebaliknya diderive dari machine-id VPS tu sendiri + "garam"
+# (garam ni cuma naikkan bar sikit - bukan military-grade, tapi cukup elak "cat satu fail nampak semua")
+_garam() { echo "bWFzaW4tc21hcnRkbnMtMjAyNg==" | base64 -d 2>/dev/null; }
+_kunci() { { cat /etc/machine-id 2>/dev/null; _garam; } | sha256sum 2>/dev/null | awk '{print $1}'; }
+
+enkrip_domains() {   # stdin -> $ENCF
+  local k; k=$(_kunci); [ -n "$k" ] || return 1
+  openssl enc -aes-256-cbc -pbkdf2 -salt -pass "pass:$k" -out "$ENCF" 2>/dev/null
+}
+dekrip_domains() {   # $ENCF -> stdout
+  [ -s "$ENCF" ] || return 1
+  local k; k=$(_kunci); [ -n "$k" ] || return 1
+  openssl enc -d -aes-256-cbc -pbkdf2 -salt -pass "pass:$k" -in "$ENCF" 2>/dev/null
+}
+baca_domains() { dekrip_domains; }      # senarai domain (plaintext, hanya dlm memori/stdout) <- $ENCF
+tulis_domains() { enkrip_domains; }     # stdin -> $ENCF (enkripkan terus, tak pernah tulis plaintext ke disk)
+
+migrasi_lama() {
+  # VPS yang dah install versi LAMA (dns-geo.sh v1.0) ada $G/domains plaintext - migrate sekali ke
+  # format enkripsi, lepas tu padam plaintext lama.
+  if [ -s "$G/domains" ] && [ ! -s "$ENCF" ]; then
+    tulis_domains < "$G/domains"
+    command -v shred >/dev/null 2>&1 && shred -u "$G/domains" 2>/dev/null || rm -f "$G/domains"
+  fi
+}
+
 jana_conf() {
+  # jana fail LIVE (ada domain literal) kat /dev/shm (RAM) - tak sentuh disk. Kalau dekrip gagal
+  # (fail .enc rosak/hilang), fallback ke fail kosong (header je, 0 domain) supaya dnsmasq tetap
+  # boleh start (degrade: Smart DNS off sementara, bukan whole-VPS DNS down).
   local ip; ip=$(cat "$PUSATFILE" 2>/dev/null)
   [ -n "$ip" ] || die "IP pusat tak jumpa ($PUSATFILE). Pasang semula: bash dns-geo.sh pasang IP_PUSAT"
+  local doms; doms=$(baca_domains)
   {
-    echo "# jana automatik oleh dns-geo.sh - jangan edit manual, guna: tambah/buang DOMAIN"
+    echo "# jana automatik - jangan edit manual, guna: tambah/buang DOMAIN"
     echo "listen-address=0.0.0.0"
     echo "bind-interfaces"
     echo "no-resolv"
     echo "server=1.1.1.1"
     echo "server=1.0.0.1"
-    while read -r d; do
-      [ -n "$d" ] && echo "address=/$d/$ip"
-    done < "$G/domains"
-  } > "$CONF"
+    if [ -n "$doms" ]; then
+      while read -r d; do
+        [ -n "$d" ] && echo "address=/$d/$ip"
+      done <<< "$doms"
+    fi
+  } > "$LIVE"
+  # stub statik kat /etc/dnsmasq.d/ - cuma pointer ke fail RAM, tak reveal domain apa-apa
+  printf 'conf-file=%s\n' "$LIVE" > "$CONF"
 }
 
 terap() {
   jana_conf
   dnsmasq --test >/tmp/dnsgeo_test.log 2>&1 || { echo "RALAT config dnsmasq:"; cat /tmp/dnsgeo_test.log; die "Tak dipasang."; }
   systemctl restart dnsmasq || die "dnsmasq gagal start, semak: journalctl -u dnsmasq -n 30 --no-pager"
+}
+
+pasang_execstartpre() {
+  # Drop-in systemd: /dev/shm hilang lepas reboot, jadi kena jana balik fail LIVE SEBELUM dnsmasq
+  # start. "-" depan ExecStartPre = kalau gagal (cth fail .enc rosak), dnsmasq tetap cuba start
+  # (fail-open ke "Smart DNS off sementara", bukan fail-closed whole-VPS DNS down).
+  local selfpath; selfpath=$(readlink -f "$0")
+  mkdir -p /etc/systemd/system/dnsmasq.service.d
+  {
+    echo "[Service]"
+    echo "ExecStartPre=-/bin/bash $selfpath _jana"
+  } > /etc/systemd/system/dnsmasq.service.d/geo-dns.conf
+  systemctl daemon-reload >/dev/null 2>&1
 }
 
 buka_akses_awam() {
@@ -59,15 +117,18 @@ buka_akses_awam() {
   fi
 }
 
+mkdir -p "$G"
+migrasi_lama
+
 case "$CMD" in
 pasang)
   [ $# -ge 1 ] || die "Guna: bash dns-geo.sh pasang IP_PUSAT   (IP VPS yang dah jalan pusat-vps.sh - boleh VPS ni sendiri)"
   ip_sah "$1" || die "IP tak sah: $1"
   command -v apt-get >/dev/null || die "Skrip ni perlukan Debian atau Ubuntu (apt-get)."
+  command -v openssl >/dev/null 2>&1 || die "openssl tak jumpa - perlukan utk simpan senarai domain enkripsi."
 
-  mkdir -p "$G"
   echo "$1" > "$PUSATFILE"
-  [ -s "$G/domains" ] || printf '%s\n' $DOMAIN_LALAI > "$G/domains"   # kekalkan senarai sedia ada kalau pasang semula
+  [ -s "$ENCF" ] || printf '%s\n' $DOMAIN_LALAI | tulis_domains   # kekalkan senarai sedia ada kalau pasang semula
 
   DEBIAN_FRONTEND=noninteractive apt-get install -y dnsmasq >/dev/null 2>&1
   command -v dnsmasq >/dev/null 2>&1 || die "dnsmasq gagal dipasang."
@@ -79,6 +140,7 @@ pasang)
     { echo "nameserver 1.1.1.1"; echo "nameserver 1.0.0.1"; } > /etc/resolv.conf
   fi
 
+  pasang_execstartpre
   terap
   systemctl enable dnsmasq >/dev/null 2>&1
   command -v ufw >/dev/null 2>&1 && { ufw allow 53/udp >/dev/null 2>&1; ufw allow 53/tcp >/dev/null 2>&1; }
@@ -86,35 +148,63 @@ pasang)
 
   echo "SIAP."
   echo "Suruh customer set DNS peranti/router dia = $1"
-  echo "Domain disenarai: $(wc -l < "$G/domains")"
+  echo "Domain disenarai: $(baca_domains | grep -c .)"
   ;;
 
 tambah|buang)
-  [ -s "$G/domains" ] || die "Belum dipasang. Guna: bash dns-geo.sh pasang IP_PUSAT"
+  [ -s "$ENCF" ] || die "Belum dipasang. Guna: bash dns-geo.sh pasang IP_PUSAT"
   [ $# -ge 1 ] || die "Guna: bash dns-geo.sh $CMD DOMAIN..."
   for d in "$@"; do domain_sah "$d" || die "Domain tak sah: $d"; done
+  SENARAI=$(baca_domains) || die "Gagal baca senarai domain (fail enkripsi rosak/hilang)."
   if [ "$CMD" = tambah ]; then
-    for d in "$@"; do grep -qx "$d" "$G/domains" || echo "$d" >> "$G/domains"; done
+    for d in "$@"; do
+      if ! printf '%s\n' "$SENARAI" | grep -qx "$d"; then
+        SENARAI=$(printf '%s\n%s\n' "$SENARAI" "$d")
+      fi
+    done
   else
-    for d in "$@"; do grep -vx "$d" "$G/domains" > "$G/domains.t"; mv "$G/domains.t" "$G/domains"; done
+    for d in "$@"; do
+      SENARAI=$(printf '%s\n' "$SENARAI" | grep -vx "$d")
+    done
   fi
-  [ -s "$G/domains" ] || die "Senarai domain tak boleh kosong."
+  [ -n "$SENARAI" ] || die "Senarai domain tak boleh kosong."
+  printf '%s\n' "$SENARAI" | tulis_domains || die "Gagal simpan senarai domain (enkripsi)."
   terap
-  echo "SIAP. $(wc -l < "$G/domains") domain dalam senarai."
+  echo "SIAP. $(baca_domains | grep -c .) domain dalam senarai."
   ;;
 
 senarai)
-  [ -s "$G/domains" ] || die "Belum dipasang."
+  [ -s "$ENCF" ] || die "Belum dipasang."
   echo "IP pusat: $(cat "$PUSATFILE" 2>/dev/null)"
-  echo "Domain ($(wc -l < "$G/domains")):"; sed 's/^/   /' "$G/domains"
+  D=$(baca_domains) || die "Gagal baca senarai domain (fail enkripsi rosak/hilang)."
+  echo "Domain ($(printf '%s\n' "$D" | grep -c .)):"; printf '%s\n' "$D" | sed 's/^/   /'
   ;;
 
 status)
-  [ -s "$G/domains" ] || die "Belum dipasang."
+  [ -s "$ENCF" ] || die "Belum dipasang."
   echo "IP pusat : $(cat "$PUSATFILE" 2>/dev/null)"
   echo "dnsmasq  : $(systemctl is-active dnsmasq 2>/dev/null)"
   if ss -lntu 2>/dev/null | grep -q ':53 '; then echo "Port 53  : DENGAR"; else echo "Port 53  : TAK DENGAR"; fi
-  echo "Domain   : $(wc -l < "$G/domains") domain"
+  echo "Domain   : $(baca_domains | grep -c .) domain"
+  ;;
+
+mati)
+  systemctl disable --now dnsmasq >/dev/null 2>&1
+  echo "MATI. dnsmasq dah stop - takde domain dijawab lagi dekat VPS ni."
+  ;;
+
+hidup)
+  [ -s "$ENCF" ] || die "Belum dipasang. Guna: bash dns-geo.sh pasang IP_PUSAT"
+  pasang_execstartpre
+  terap
+  systemctl enable dnsmasq >/dev/null 2>&1
+  echo "HIDUP. dnsmasq jalan balik."
+  ;;
+
+_jana)
+  # SUBCOMMAND DALAMAN - guna oleh systemd ExecStartPre je (lepas reboot, /dev/shm kosong balik),
+  # bukan utk admin guna terus. Jana balik fail LIVE dari $ENCF sebelum dnsmasq start.
+  jana_conf 2>/dev/null
   ;;
 
 *)

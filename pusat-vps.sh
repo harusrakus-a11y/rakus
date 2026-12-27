@@ -37,11 +37,48 @@ DOMAIN_LALAI="linearjitp-playback.astro.com.my d25tgymtnqzu8s.cloudfront.net d1k
 # sambungan TikTok Live, biar ikut laluan terus/VPS. Jangan tambah balik tiktok kat sini.
 
 cat > /tmp/pusat_py.py <<'PYEOF'
-import sys, json, re
+import sys, json, re, os
+
+# --- compile senarai domain jadi fail geosite.dat binary (format protobuf RASMI xray/v2ray, SAMA
+# format dgn geoip.dat/geosite.dat awam) - supaya config.json xray cuma rujuk "ext:fail.dat:TAG",
+# bukan senarai domain plaintext terus. Orang yang buka config.json takkan nampak domain sekali imbas;
+# kena tahu format geosite + guna tool decompile (bukan senang macam cat/grep terus).
+GEOSITE_DIR = "/usr/local/share/xray"
+GEOSITE_FILE = "custom-geosite.dat"
+GEOSITE_TAG = "CUSTOM"
+
+def _varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        out.append(b | 0x80 if n else b)
+        if not n: return bytes(out)
+
+def _ld(field_num, payload):
+    return _varint((field_num << 3) | 2) + _varint(len(payload)) + payload
+
+def _domain_msg(value):
+    # Domain{ type=2 (subdomain match, sama makna dgn "domain:xxx"), value=xxx }
+    return _varint((1 << 3) | 0) + _varint(2) + _ld(2, value.encode("utf-8"))
+
+def tulis_geosite_dat(doms, tag=GEOSITE_TAG, geodir=GEOSITE_DIR, fname=GEOSITE_FILE):
+    geosite_body = _ld(1, tag.encode("utf-8"))
+    for d in doms:
+        geosite_body += _ld(2, _domain_msg(d))
+    geosite_list = _ld(1, geosite_body)
+    os.makedirs(geodir, exist_ok=True)
+    with open(os.path.join(geodir, fname), "wb") as f:
+        f.write(geosite_list)
+
+EXT_REF = "ext:%s:%s" % (GEOSITE_FILE, GEOSITE_TAG)
+
 mod = sys.argv[1]
 if mod == "xray":
-    path, domf = sys.argv[2], sys.argv[3]
-    doms = [l.strip() for l in open(domf) if l.strip()]
+    # senarai domain masuk via STDIN (bukan fail path) - admin punya enkrip_domains/dekrip_domains
+    # yang hantar plaintext terus ke proses ni, tak pernah tulis plaintext ke disk langsung
+    path = sys.argv[2]
+    doms = [l.strip() for l in sys.stdin if l.strip()]
+    tulis_geosite_dat(doms)
     cfg = {
         "log": {"loglevel": "warning", "access": "none"},
         "inbounds": [
@@ -55,10 +92,10 @@ if mod == "xray":
         "outbounds": [
             {"tag": "blok", "protocol": "blackhole"},
             {"tag": "arca_out", "protocol": "socks",
-             "settings": {"address": "127.0.0.1", "port": int(sys.argv[4])}},
+             "settings": {"address": "127.0.0.1", "port": int(sys.argv[3])}},
         ],
         "routing": {"domainStrategy": "AsIs", "rules": [
-            {"type": "field", "domain": ["domain:" + d for d in doms], "outboundTag": "arca_out"},
+            {"type": "field", "domain": [EXT_REF], "outboundTag": "arca_out"},
             {"type": "field", "network": "tcp,udp", "outboundTag": "blok"},
         ]},
     }
@@ -67,10 +104,11 @@ if mod == "xray":
 elif mod == "gabung":
     # Sisip/kemaskini outbound+rule "arca_out" dalam config xray SEDIA ADA (text-based, elak musnahkan
     # comment/format autoscript yang bukan strict-JSON, cth "#vless" marker).
-    path, domf, tport = sys.argv[2], sys.argv[3], int(sys.argv[4])
-    doms = [l.strip() for l in open(domf) if l.strip()]
+    path, tport = sys.argv[2], int(sys.argv[3])
+    doms = [l.strip() for l in sys.stdin if l.strip()]
+    tulis_geosite_dat(doms)
     s = open(path, encoding="utf-8").read()
-    domlist = ",\n          ".join('"domain:%s"' % d for d in doms)
+    domlist = '"%s"' % EXT_REF
 
     if '"tag": "arca_out"' not in s and '"tag":"arca_out"' not in s:
         m = re.search(r'(\{\s*"protocol"\s*:\s*"blackhole".*?\})(\s*\])', s, re.S)
@@ -112,6 +150,25 @@ PYEOF
 
 ip_sah() { echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && [ "$(echo "$1" | awk -F. '{ok=1; for(i=1;i<=4;i++) if($i>255) ok=0; print ok}')" = 1 ]; }
 domain_sah() { echo "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'; }
+
+# --- senarai domain disimpan ENKRIPSI kat rehat ($ENCF), bukan plaintext $G/domains lagi. Sama
+# corak macam dns-geo.sh: kunci diderive dari machine-id + garam (bukan disimpan dlm fail sebelah).
+ENCF="$G/domains.enc"
+_garam() { echo "bWFzaW4tc21hcnRkbnMtMjAyNg==" | base64 -d 2>/dev/null; }
+_kunci() { { cat /etc/machine-id 2>/dev/null; _garam; } | sha256sum 2>/dev/null | awk '{print $1}'; }
+enkrip_domains() { local k; k=$(_kunci); [ -n "$k" ] || return 1; openssl enc -aes-256-cbc -pbkdf2 -salt -pass "pass:$k" -out "$ENCF" 2>/dev/null; }
+dekrip_domains() { [ -s "$ENCF" ] || return 1; local k; k=$(_kunci); [ -n "$k" ] || return 1; openssl enc -d -aes-256-cbc -pbkdf2 -salt -pass "pass:$k" -in "$ENCF" 2>/dev/null; }
+baca_domains() { dekrip_domains; }
+tulis_domains() { enkrip_domains; }
+migrasi_lama_domains() {
+  # VPS yang dah install versi plaintext lama ($G/domains) - migrate sekali ke enkripsi, padam lama.
+  if [ -s "$G/domains" ] && [ ! -s "$ENCF" ]; then
+    tulis_domains < "$G/domains"
+    command -v shred >/dev/null 2>&1 && shred -u "$G/domains" 2>/dev/null || rm -f "$G/domains"
+  fi
+}
+mkdir -p "$G" 2>/dev/null
+migrasi_lama_domains
 
 cari_xray_cfg() {   # cari config xray yang BETUL2 dipakai oleh proses xray yang running sekarang
   local p
@@ -158,8 +215,9 @@ cuba_fix_geoip() {
   return 1
 }
 terap_xray() {   # mod STANDALONE sahaja: ganti sepenuhnya config xray dengan config pusat sendiri
+  local doms; doms=$(baca_domains) || die "Gagal baca senarai domain (fail enkripsi rosak/hilang)."
   cp -p "$CFG" "$CFG.pusatbak" 2>/dev/null
-  python3 /tmp/pusat_py.py xray "$CFG" "$G/domains" $TPORT
+  printf '%s\n' "$doms" | python3 /tmp/pusat_py.py xray "$CFG" $TPORT
   if ! cuba_fix_geoip "$CFG"; then
     [ -f "$CFG.pusatbak" ] && cp -p "$CFG.pusatbak" "$CFG"
     die "Config Xray tak lulus ujian. Dipulihkan."
@@ -168,8 +226,9 @@ terap_xray() {   # mod STANDALONE sahaja: ganti sepenuhnya config xray dengan co
 }
 gabung_xray() {   # mod GABUNG: sisip/kemaskini outbound+rule dalam config xray sedia ada (cth autoscript)
   local mcfg; mcfg=$(cat "$G/mergecfg" 2>/dev/null); [ -n "$mcfg" ] || die "Mod gabung tapi $G/mergecfg tiada."
+  local doms; doms=$(baca_domains) || die "Gagal baca senarai domain (fail enkripsi rosak/hilang)."
   cp -p "$mcfg" "$mcfg.pusatbak.$(date +%s)"
-  python3 /tmp/pusat_py.py gabung "$mcfg" "$G/domains" $TPORT || die "Gagal gabung config xray sedia ada (format config tak dikenali)."
+  printf '%s\n' "$doms" | python3 /tmp/pusat_py.py gabung "$mcfg" $TPORT || die "Gagal gabung config xray sedia ada (format config tak dikenali)."
   if ! cuba_fix_geoip "$mcfg"; then
     cp -p "$(ls -t "$mcfg".pusatbak.* | head -1)" "$mcfg"
     die "Config gabungan tak lulus ujian. Dipulihkan."
@@ -182,6 +241,7 @@ pasang)
   [ $# -ge 1 ] || die "Guna: bash pusat-vps.sh pasang IP_VPS [IP_LAIN...]   (IP awam VPS yang akan guna proksi ni)"
   for i in "$@"; do ip_sah "$i" || die "IP tak sah: $i"; done
   command -v apt-get >/dev/null || die "Skrip ni perlukan Debian atau Ubuntu (apt-get)."
+  command -v openssl >/dev/null 2>&1 || die "openssl tak jumpa - perlukan utk simpan senarai domain enkripsi."
 
   # Kesan sama ada port 80/443 dah dipakai (autoscript) -> mod GABUNG, atau kosong -> mod STANDALONE
   MERGE=0; MCFG=""
@@ -196,10 +256,10 @@ pasang)
 
   if [ $MERGE = 1 ]; then
     echo "Autoscript/xray sedia ada dikesan ($MCFG) -> MOD GABUNG (firewall/nft TAK disentuh, port 80/443 kekal macam asal)."
-    DEBIAN_FRONTEND=noninteractive apt-get install -y curl python3 ca-certificates >/dev/null 2>&1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl python3 openssl ca-certificates >/dev/null 2>&1
   else
     echo "VPS kosong -> MOD STANDALONE (config xray dan firewall sendiri)."
-    DEBIAN_FRONTEND=noninteractive apt-get install -y curl nftables python3 ca-certificates >/dev/null 2>&1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y curl nftables python3 openssl ca-certificates >/dev/null 2>&1
     NFT=${NFT_BIN:-$(command -v nft)}
     [ -n "$NFT" ] || die "nftables tak dapat dipasang."
   fi
@@ -211,7 +271,7 @@ pasang)
   fi
 
   mkdir -p "$G" "$D"
-  [ -s "$G/domains" ] || printf '%s\n' $DOMAIN_LALAI > "$G/domains"   # kekalkan senarai sedia ada kalau pasang semula
+  [ -s "$ENCF" ] || printf '%s\n' $DOMAIN_LALAI | tulis_domains   # kekalkan senarai sedia ada kalau pasang semula
   printf '%s\n' "$@" > "$G/ips"
 
   # akaun tunnel untuk Arca (sama untuk kedua-dua mod)
@@ -281,7 +341,7 @@ EOF
   echo "SERVER TENGAH SIAP ($([ $MERGE = 1 ] && echo 'mod GABUNG' || echo 'mod STANDALONE'))."
   echo "IP server tengah : $IP"
   [ $MERGE = 1 ] || echo "IP dibenarkan    : $(tr '\n' ' ' < "$G/ips")"
-  echo "Domain dibenarkan: $(wc -l < "$G/domains") domain (lihat: bash pusat-vps.sh senarai)"
+  echo "Domain dibenarkan: $(baca_domains | grep -c .) domain (lihat: bash pusat-vps.sh senarai)"
   echo
   if [ "$KNOWNPASS" = 1 ]; then
     echo "LANGKAH SETERUSNYA 1: paste baris ni SEKALI kat ARCA (terminal router)."
@@ -305,7 +365,7 @@ EOF
   ;;
 
 status)
-  [ -f "$G/domains" ] || die "Belum dipasang. Guna: bash pusat-vps.sh pasang IP_VPS"
+  [ -s "$ENCF" ] || die "Belum dipasang. Guna: bash pusat-vps.sh pasang IP_VPS"
   echo "Xray            : $(systemctl is-active xray 2>/dev/null)"
   if [ -s "$G/mergecfg" ]; then
     echo "mod             : GABUNG dengan autoscript ($(cat "$G/mergecfg"))"
@@ -315,39 +375,47 @@ status)
     echo "firewall nft    : TIADA (port 80/443 terbuka kepada semua, jalankan: bash pusat-vps.sh ip tambah IP)"
   fi
   TUN=$(curl -s -m 10 --socks5-hostname 127.0.0.1:$TPORT https://ipinfo.io/country)
-  echo "tunnel ke Arca  : ${TUN:-TIDAK SAMBUNG}   (patut MY)"
+  echo "laluan luar     : ${TUN:-TIDAK SAMBUNG}   (patut MY)"
   if [ -z "$TUN" ]; then
-    echo "   Arca yang sambung ke server ni, jadi server tak boleh sambung sendiri. Paste baris arca-install.sh kat Arca (lihat keluaran pasang)."
+    echo "   Pihak luar belum sambung ke server ni, jadi server tak boleh sambung sendiri. Hubungi admin."
   fi
-  T=www.netflix.com; grep -qx netflix.com "$G/domains" || T=$(head -n 1 "$G/domains")
+  DOMS_STATUS=$(baca_domains)
+  T=www.netflix.com; printf '%s\n' "$DOMS_STATUS" | grep -qx netflix.com || T=$(printf '%s\n' "$DOMS_STATUS" | head -n 1)
   A=$(curl -sL -m 20 -o /dev/null -w '%{url_effective} %{http_code}' --resolve "$T:443:127.0.0.1" "https://$T/" 2>/dev/null)
   B=$(curl -sL -m 12 -o /dev/null -w '%{url_effective} %{http_code}' "https://$T/" 2>/dev/null)
-  echo "ujian laluan    : melalui proksi SNI -> Arca : ${A:-GAGAL}"
+  echo "ujian laluan    : melalui proksi SNI -> luar : ${A:-GAGAL}"
   echo "                  terus dari server tengah   : ${B:-tak dapat baca}"
   echo
   if [ -n "$A" ] && [ -n "$TUN" ] && [ "$A" != "$B" ]; then echo "Laluan BERFUNGSI. Seterusnya pasang dns-geo.sh kat VPS sekat geo."
   elif [ -n "$A" ] && [ -n "$TUN" ]; then echo "Laluan jawab sama macam terus. Mungkin domain ujian tak beza ikut negara. Cuba domain lain atau teruskan ujian dari VPS geo."
-  else echo "Laluan belum berfungsi. Pastikan tunnel Arca sambung (MY) dahulu."; fi
+  else echo "Laluan belum berfungsi. Pastikan laluan luar sambung (MY) dahulu."; fi
   ;;
 
 tambah|buang)
-  [ -f "$G/domains" ] || die "Belum dipasang."
+  [ -s "$ENCF" ] || die "Belum dipasang."
   [ $# -ge 1 ] || die "Guna: bash pusat-vps.sh $CMD domain1.com domain2.com"
   for d in "$@"; do domain_sah "$d" || die "Nama domain tak sah: $d"; done
+  SENARAI=$(baca_domains) || die "Gagal baca senarai domain (fail enkripsi rosak/hilang)."
   if [ "$CMD" = tambah ]; then
-    for d in "$@"; do grep -qx "$d" "$G/domains" || echo "$d" >> "$G/domains"; done
+    for d in "$@"; do
+      if ! printf '%s\n' "$SENARAI" | grep -qx "$d"; then
+        SENARAI=$(printf '%s\n%s\n' "$SENARAI" "$d")
+      fi
+    done
   else
-    for d in "$@"; do grep -vx "$d" "$G/domains" > "$G/domains.t"; mv "$G/domains.t" "$G/domains"; done
+    for d in "$@"; do SENARAI=$(printf '%s\n' "$SENARAI" | grep -vx "$d"); done
   fi
-  [ -s "$G/domains" ] || die "Senarai domain tak boleh kosong."
+  [ -n "$SENARAI" ] || die "Senarai domain tak boleh kosong."
+  printf '%s\n' "$SENARAI" | tulis_domains || die "Gagal simpan senarai domain (enkripsi)."
   if [ -s "$G/mergecfg" ]; then gabung_xray; else terap_xray; fi
-  echo "SIAP. $(wc -l < "$G/domains") domain dalam senarai. Ingat: tambah juga kat VPS sekat geo (bash dns-geo.sh $CMD ...)."
+  echo "SIAP. $(baca_domains | grep -c .) domain dalam senarai. Ingat: tambah juga kat VPS sekat geo (bash dns-geo.sh $CMD ...)."
   ;;
 
 senarai)
-  [ -f "$G/domains" ] || die "Belum dipasang."
+  [ -s "$ENCF" ] || die "Belum dipasang."
   echo "IP dibenarkan:"; sed 's/^/   /' "$G/ips"
-  echo "Domain ($(wc -l < "$G/domains")):"; sed 's/^/   /' "$G/domains"
+  D=$(baca_domains) || die "Gagal baca senarai domain (fail enkripsi rosak/hilang)."
+  echo "Domain ($(printf '%s\n' "$D" | grep -c .)):"; printf '%s\n' "$D" | sed 's/^/   /'
   ;;
 
 ip)

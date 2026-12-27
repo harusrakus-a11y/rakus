@@ -41,8 +41,10 @@ mkdir -p "$ACTDIR" "$WEBROOT/approved" /etc/geo-link
 
 if ! (nginx -T 2>/dev/null | grep -q "listen 18443"); then
   echo "Setup server aktivasi (nginx port 18443)..."
-  mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled
-  cat > /etc/nginx/sites-available/activate.conf <<NGXEOF
+  # letak terus dalam conf.d - ramai autoscript nginx (nginx.org build) cuma include conf.d/*.conf,
+  # TAK include sites-enabled langsung (fail kat situ senyap diabaikan walaupun nginx -t lulus)
+  mkdir -p /etc/nginx/conf.d
+  cat > /etc/nginx/conf.d/activate.conf <<NGXEOF
 server {
     listen 18443 ssl default_server;
     ssl_certificate /etc/activate-ssl/act.crt;
@@ -51,7 +53,7 @@ server {
     location / { autoindex off; }
 }
 NGXEOF
-  ln -sf /etc/nginx/sites-available/activate.conf /etc/nginx/sites-enabled/activate.conf
+  rm -f /etc/nginx/sites-available/activate.conf /etc/nginx/sites-enabled/activate.conf
   nginx -t 2>/tmp/nginx_act_test.log || { cat /tmp/nginx_act_test.log; die "nginx config tak sah."; }
   systemctl reload nginx 2>/dev/null || systemctl restart nginx
   command -v ufw >/dev/null 2>&1 && ufw allow 18443/tcp >/dev/null 2>&1
@@ -110,12 +112,40 @@ fi
 # ===== 3) jana skrip gabungan + token rawak =====
 HASH=$(openssl rand -hex 16)
 OUT="$ACTDIR/$HASH.sh"
+TAGNAME="out_${HASH:0:12}"   # nama tag xray RAWAK setiap install - ganti "arca_out" supaya config
+                             # xray kat VPS customer tak ada nama/jenama yang boleh dikesan terus
 
 python3 - "$OUT" "$SRC_DIR/arca-relay.sh" "$SRC_DIR/pusat-vps.sh" "$SRC_DIR/dns-geo.sh" \
-  "$TARGET" "$AUTO" "$MYIP" "$RPORT" "$RUSER" "$RPASS" "$HASH" "$BOT_TOKEN" "$CHAT_ID" <<'PYEOF'
+  "$TARGET" "$AUTO" "$MYIP" "$RPORT" "$RUSER" "$RPASS" "$HASH" "$BOT_TOKEN" "$CHAT_ID" "$TAGNAME" <<'PYEOF'
+import re
 import sys
-out, relay, pusat, dns, target, auto, myip, rport, ruser, rpass, hash_, bot_token, chat_id = sys.argv[1:14]
+out, relay, pusat, dns, target, auto, myip, rport, ruser, rpass, hash_, bot_token, chat_id, tagname = sys.argv[1:15]
 auto = (auto == "1")
+
+def buang_subcommand_bahaya(teks, nama_set):
+    # Buang blok "nama)" ... ";;" terus dari pusat-vps.sh SEBELUM disalin ke VPS customer -
+    # papar (papar balik password akaun tunnel) dan arca-ssh (cuba masuk terus router Arca guna
+    # tunnel sedia ada) sepatutnya admin-only, tapi kalau salinan PENUH diletak kat VPS customer,
+    # customer (ada root kat VPS dia) boleh run subcommand ni sendiri. Master copy admin (repo ni,
+    # untuk VPS admin sendiri) TAK disentuh - cuma salinan yang dihantar kat orang lain kena buang.
+    baris = teks.split("\n")
+    pat = re.compile(r'^(' + '|'.join(re.escape(n) for n in nama_set) + r')\)')
+    keluar, i, n = [], 0, len(baris)
+    while i < n:
+        if pat.match(baris[i]):
+            i += 1
+            while i < n and baris[i].strip() != ";;":
+                i += 1
+            i += 1
+            if i < n and baris[i].strip() == "":
+                i += 1
+            continue
+        keluar.append(baris[i])
+        i += 1
+    hasil = "\n".join(keluar)
+    hasil = hasil.replace(' | papar | arca-ssh"', '"')
+    return hasil
+
 parts = []
 parts.append("#!/bin/bash\nset -e\n")
 
@@ -150,15 +180,55 @@ parts.append('[ "$CODE" = "200" ] || { echo "RALAT: admin belum approve lagi (30
 parts.append('echo "DILULUSKAN. Pasang sekarang..."\n')
 
 # --- lepas approve: pasang macam biasa (TARGET = IP VPS ni sendiri, dikesan/ditetapkan di atas) ---
+# Output install (arca-bootstrap, password akaun tunnel, senarai domain, dll) DISOROK dari skrin -
+# org yang run skrip ni cuma nampak "DILULUSKAN... SIAP", bukan details dalaman/kredential.
 parts.append("mkdir -p /root/.smartdns-install && cd /root/.smartdns-install\n")
-parts.append("cat > arca-relay.sh <<'F1EOF'\n" + open(relay, encoding="utf-8").read() + "\nF1EOF\n")
-parts.append("cat > pusat-vps.sh <<'F2EOF'\n" + open(pusat, encoding="utf-8").read() + "\nF2EOF\n")
+# Ganti tag "arca_out" -> nama rawak (tagname) dalam SALINAN yang pasang kat VPS customer sahaja -
+# fungsi 100% sama (xray tak kisah nama tag), cuma config.json VPS tu takde "arca_out" literal lagi.
+relay_selamat = open(relay, encoding="utf-8").read().replace("arca_out", tagname)
+pusat_selamat = buang_subcommand_bahaya(open(pusat, encoding="utf-8").read(), {"papar", "arca-ssh"})
+pusat_selamat = pusat_selamat.replace("arca_out", tagname)
+parts.append("cat > arca-relay.sh <<'F1EOF'\n" + relay_selamat + "\nF1EOF\n")
+parts.append("cat > pusat-vps.sh <<'F2EOF'\n" + pusat_selamat + "\nF2EOF\n")
 parts.append("cat > dns-geo.sh <<'F3EOF'\n" + open(dns, encoding="utf-8").read() + "\nF3EOF\n")
 parts.append("chmod +x arca-relay.sh pusat-vps.sh dns-geo.sh\n")
-parts.append(f"bash arca-relay.sh guna {myip} {rport} {ruser} {rpass}\n")
-parts.append('bash pusat-vps.sh pasang "$TARGET"\n')
-parts.append('bash dns-geo.sh pasang "$TARGET"\n')
-parts.append('echo "SIAP. VPS ni ($TARGET) dah masuk Smart DNS - bagi customer set DNS peranti dia = $TARGET"\n')
+parts.append('LOG=/root/.smartdns-install/install.log\n')
+# PENTING: guna && (bukan ;) antara langkah - "; " je buat exit status group ikut ARAHAN TERAKHIR
+# sahaja (kalau langkah tengah gagal tapi yang akhir berjaya, if dibawah silap anggap semua ok)
+parts.append(f'if {{ bash arca-relay.sh guna {myip} {rport} {ruser} {rpass} && '
+              'bash pusat-vps.sh pasang "$TARGET" && bash dns-geo.sh pasang "$TARGET"; '
+              '} > "$LOG" 2>&1; then\n')
+parts.append('  echo "SIAP. VPS ni ($TARGET) dah masuk Smart DNS - bagi customer set DNS peranti dia = $TARGET"\n')
+# Check-in berkala (cron) - guna balik URL approved/HASH yang sama (nginx dah ada, tiada backend baru).
+# Admin "off" kat geo-link.sh buang marker approved tu -> kali cron seterusnya VPS ni auto "mati"
+# (dnsmasq stop). Admin "approve" balik -> marker wujud semula -> auto "hidup". ~3 minit lengah.
+parts.append(f'  echo "{myip}" > /root/.smartdns-install/admin-ip\n')
+parts.append(f'  echo "{hash_}" > /root/.smartdns-install/hash\n')
+parts.append("  cat > /root/.smartdns-install/check-status.sh <<'CHKEOF'\n")
+parts.append("#!/bin/bash\n")
+parts.append("cd /root/.smartdns-install || exit 0\n")
+parts.append('ADMIN=$(cat admin-ip 2>/dev/null); HASH=$(cat hash 2>/dev/null)\n')
+parts.append('[ -n "$ADMIN" ] && [ -n "$HASH" ] || exit 0\n')
+parts.append('CODE=$(curl -k -s -o /dev/null -w "%{http_code}" --max-time 8 "https://$ADMIN:18443/approved/$HASH" 2>/dev/null || echo 000)\n')
+parts.append('if [ "$CODE" = "200" ]; then bash dns-geo.sh hidup; else bash dns-geo.sh mati; fi\n')
+parts.append("CHKEOF\n")
+parts.append('  chmod +x /root/.smartdns-install/check-status.sh\n')
+parts.append('  CRONLINE="*/3 * * * * bash /root/.smartdns-install/check-status.sh >>/root/.smartdns-install/check.log 2>&1"\n')
+parts.append('  (crontab -l 2>/dev/null | grep -vF "check-status.sh"; echo "$CRONLINE") | crontab -\n')
+# arca-relay.sh + pusat-vps.sh cuma tools SEKALI-GUNA (dah tulis config xray/socks, xray jalan sendiri
+# lepas tu tanpa perlukan fail ni lagi) - buang terus dari cakera VPS ni supaya tiada kaedah/cara
+# tanam tertinggal utk dibaca. dns-geo.sh KEKAL (perlu utk cron hidup/mati + tambah/buang/senarai domain).
+# Install/config semula lepas ni: run balik link aktivasi (semua langkah tu idempoten, selamat run balik).
+parts.append('  rm -f /root/.smartdns-install/arca-relay.sh /root/.smartdns-install/pusat-vps.sh\n')
+if bot_token:
+    parts.append(
+        f'  curl -s --max-time 10 -d "chat_id={chat_id}&text=Smart DNS SIAP dipasang kat $TARGET (hash {hash_})" '
+        f'"https://api.telegram.org/bot{bot_token}/sendMessage" >/dev/null 2>&1 || true\n'
+    )
+parts.append('else\n')
+parts.append('  echo "RALAT semasa pasang. Hubungi admin untuk semak."\n')
+parts.append('  exit 1\n')
+parts.append('fi\n')
 open(out, "w", encoding="utf-8").write("".join(parts))
 print("OK")
 PYEOF
