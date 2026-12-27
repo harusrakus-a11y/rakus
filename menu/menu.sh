@@ -405,6 +405,8 @@ kn_pusat() {
     echo "13) Settle gap VPS baru (arca-bootstrap: outbound/sniffing/rules/geoip/marker/nginx)"
     echo "14) Tambah DNS Custom + fix lesen (apply-dns-feature, immune DNS ad-block)"
     echo "15) SSH terus masuk Arca (guna tunnel sedia ada)"
+    echo "16) Jana link aktivasi Smart DNS (pasang kat VPS orang lain, tiada GitHub disebut)"
+    echo "17) Lulus (approve) request Smart DNS yang masuk"
     echo " 0) Kembali"
     echo -ne " ${WH}Pilih ${COLOR1}: ${WH}"; read -r a
     echo -ne "${NC}"
@@ -510,6 +512,44 @@ kn_pusat() {
        fi
        ;;
     15) clear ; pusat-vps arca-ssh ;;
+    16) clear
+       mkdir -p /root/.rakus-tools && cd /root/.rakus-tools
+       OK=1
+       for f in arca-relay.sh pusat-vps.sh dns-geo.sh buat-link.sh geo-link.sh; do
+           rm -f "$f.new"
+           if wget -q -T 8 -t 1 -O "$f.new" "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/$f" 2>/dev/null \
+              && [ "$(head -c2 "$f.new" 2>/dev/null)" = "#!" ] && bash -n "$f.new" 2>/dev/null; then
+               mv "$f.new" "$f" && chmod +x "$f"
+           else
+               rm -f "$f.new"
+               echo " Tak dapat muat turun $f."
+               OK=0
+           fi
+       done
+       rm -f register-server.py.new
+       if wget -q -T 8 -t 1 -O register-server.py.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/register-server.py" 2>/dev/null \
+          && python3 -m py_compile register-server.py.new 2>/dev/null; then
+           mv register-server.py.new register-server.py
+       else
+           rm -f register-server.py.new
+           echo " Tak dapat muat turun register-server.py."
+           OK=0
+       fi
+       if [ "$OK" = 1 ]; then
+           echo -ne " IP awam VPS orang lain (kosongkan untuk link auto-detect - dia kesan IP sendiri bila run): "; read -r tip
+           bash buat-link.sh "$tip"
+       fi
+       cd - >/dev/null
+       ;;
+    17) clear
+       mkdir -p /root/.rakus-tools && cd /root/.rakus-tools
+       if [ -x geo-link.sh ]; then
+           bash geo-link.sh menu
+       else
+           echo " geo-link.sh belum wujud - jana link dulu (pilihan 16) supaya tool dimuat turun."
+       fi
+       cd - >/dev/null
+       ;;
     *) menu ; return ;;
     esac
     echo ""

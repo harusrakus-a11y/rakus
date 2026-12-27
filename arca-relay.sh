@@ -47,13 +47,18 @@ bagi)
   grep -q '"tag": "arca_out"' "$CFG" 2>/dev/null || grep -q '"tag":"arca_out"' "$CFG" 2>/dev/null \
     || die "VPS ni takde arca_out lagi -- kena VPS yang DAH ADA tunnel ke Arca sendiri (bukan tempat nak 'bagi')."
 
+  RELAY_EXISTS=0
   if grep -q '"tag": "relay-in"' "$CFG" 2>/dev/null || grep -q '"tag":"relay-in"' "$CFG" 2>/dev/null; then
-    echo "Relay dah pernah dibuat kat VPS ni sebelum ni. Tengok /root/.arca-relay-info untuk port/user/pass sedia ada."
-    [ -f /root/.arca-relay-info ] && cat /root/.arca-relay-info
-    echo "(Fail ni sokong SATU VPS relay je buat masa ni. Nak tambah VPS kedua guna relay -- bagitau Claude.)"
-    exit 0
+    RELAY_EXISTS=1
+    [ -s /root/.arca-relay-info ] || die "Relay dah ada dalam config tapi /root/.arca-relay-info hilang. Semak manual."
+    PORT=$(grep -oE 'Port: [0-9]+' /root/.arca-relay-info | awk '{print $2}')
+    RUSER=$(grep -oE 'User: [^ ]+' /root/.arca-relay-info | awk '{print $2}')
+    RPASS=$(grep -oE 'Pass: [^ ]+' /root/.arca-relay-info | awk '{print $2}')
+    [ -n "$PORT" ] && [ -n "$RUSER" ] && [ -n "$RPASS" ] || die "Gagal baca port/user/pass dari /root/.arca-relay-info."
+    echo "Relay dah pernah dibuat kat VPS ni (port/user/pass sedia ada dikekalkan) - tambah IP $NEWIP je kat firewall."
   fi
 
+  if [ "$RELAY_EXISTS" = 0 ]; then
   PORT=$(( (RANDOM % 20000) + 30000 ))
   while ss -tln 2>/dev/null | grep -q ":$PORT "; do PORT=$(( (RANDOM % 20000) + 30000 )); done
   RUSER="r$(tr -dc 'a-z0-9' </dev/urandom | head -c6)"
@@ -113,6 +118,7 @@ PYEOF
 
   if ! $X run -test -config "$CFG" >/dev/null 2>&1; then revert; fi
   systemctl restart xray && echo "XRAY_OK"
+  fi   # tutup "if RELAY_EXISTS = 0" - bahagian bawah ni (firewall + mesej) jalan utk KEDUA-DUA kes
 
   # -I selit kat ATAS chain (posisi 1), jadi kena selit DROP dulu (posisi 1), pastu ACCEPT (jadi posisi 1
   # baru, tolak DROP ke posisi 2) -- supaya ACCEPT disemak dulu, DROP tangkap selain daripada tu.
