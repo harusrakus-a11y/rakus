@@ -412,6 +412,7 @@ kn_pusat() {
     1) clear
        echo -ne " IP awam VPS ni (kosongkan untuk auto-detect): "; read -r ip
        [ -z "$ip" ] && ip=$(curl -4 -s --max-time 6 ifconfig.me)
+       [ -z "$ip" ] && ip=$(hostname -I | awk '{print $1}')
        [ -n "$ip" ] && pusat-vps pasang "$ip" || echo "Tak dapat detect IP. Masukkan manual: pusat-vps pasang IP"
        ;;
     2) clear ; pusat-vps status ;;

@@ -39,13 +39,22 @@ outs = data.setdefault('outbounds', [])
 tags = [o.get('tag') for o in outs]
 if 'arca_out' not in tags:
     outs.append({"tag": "arca_out", "domainStrategy": "UseIP", "protocol": "socks",
-                 "settings": {"servers": [{"address": "127.0.0.1", "port": 1081}]}})
+                 "settings": {"address": "127.0.0.1", "port": 1081}})
     changed.append("outbound_added")
 else:
     for o in outs:
         if o.get('tag') == 'arca_out' and 'domainStrategy' not in o:
             o['domainStrategy'] = 'UseIP'
             changed.append("outbound_domainstrategy_added")
+        if o.get('tag') == 'arca_out' and isinstance(o.get('settings'), dict) and 'servers' in o['settings']:
+            srv = (o['settings'].get('servers') or [{}])[0]
+            flat = {"address": srv.get("address", "127.0.0.1"), "port": srv.get("port", 1081)}
+            users = srv.get('users') or []
+            if users:
+                flat['user'] = users[0].get('user')
+                flat['pass'] = users[0].get('pass')
+            o['settings'] = flat
+            changed.append("outbound_settings_flattened")
     if outs[0].get('tag') == 'arca_out' and len(outs) > 1:
         outs.append(outs.pop(0))
         changed.append("outbound_reordered")
