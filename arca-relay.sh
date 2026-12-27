@@ -87,9 +87,8 @@ if mod == "bagi":
 
 elif mod == "guna":
     exip, port, user, pw = sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
-    new_settings = ('{\n        "servers": [\n          {\n            "address": "%s",\n            "port": %s,\n'
-                     '            "users": [\n              {\n                "user": "%s",\n'
-                     '                "pass": "%s"\n              }\n            ]\n          }\n        ]\n      }'
+    new_settings = ('{\n        "address": "%s",\n        "port": %s,\n'
+                     '        "user": "%s",\n        "pass": "%s"\n      }'
                      ) % (exip, port, user, pw)
     if '"tag": "arca_out"' in s or '"tag":"arca_out"' in s:
         m = re.search(
@@ -169,9 +168,8 @@ if mod == "bagi":
 
 elif mod == "guna":
     exip, port, user, pw = sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6]
-    new_settings = ('{\n        "servers": [\n          {\n            "address": "%s",\n            "port": %s,\n'
-                     '            "users": [\n              {\n                "user": "%s",\n'
-                     '                "pass": "%s"\n              }\n            ]\n          }\n        ]\n      }'
+    new_settings = ('{\n        "address": "%s",\n        "port": %s,\n'
+                     '        "user": "%s",\n        "pass": "%s"\n      }'
                      ) % (exip, port, user, pw)
     if '"tag": "arca_out"' in s or '"tag":"arca_out"' in s:
         m = re.search(

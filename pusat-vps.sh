@@ -55,7 +55,7 @@ if mod == "xray":
         "outbounds": [
             {"tag": "blok", "protocol": "blackhole"},
             {"tag": "arca_out", "protocol": "socks",
-             "settings": {"servers": [{"address": "127.0.0.1", "port": int(sys.argv[4])}]}},
+             "settings": {"address": "127.0.0.1", "port": int(sys.argv[4])}},
         ],
         "routing": {"domainStrategy": "AsIs", "rules": [
             {"type": "field", "domain": ["domain:" + d for d in doms], "outboundTag": "arca_out"},
@@ -76,9 +76,9 @@ elif mod == "gabung":
         m = re.search(r'(\{\s*"protocol"\s*:\s*"blackhole".*?\})(\s*\])', s, re.S)
         if not m:
             print("TIADA_ANCHOR_OUTBOUND"); sys.exit(2)
-        add = (',\n    {\n      "protocol": "socks",\n      "settings": {\n        "servers": [\n'
-               '          {\n            "address": "127.0.0.1",\n            "port": %d\n          }\n'
-               '        ]\n      },\n      "tag": "arca_out"\n    }') % tport
+        add = (',\n    {\n      "protocol": "socks",\n      "settings": {\n'
+               '        "address": "127.0.0.1",\n        "port": %d\n      },\n'
+               '      "tag": "arca_out"\n    }') % tport
         s = s[:m.end(1)] + add + s[m.end(1):]
 
     if '"outboundTag": "arca_out"' not in s and '"outboundTag":"arca_out"' not in s:
