@@ -93,9 +93,9 @@ fi
 # ===== 2) dapatkan info relay Arca (bagi) - automatik buat baru ATAU reuse yg sedia ada =====
 BAGI_IP=$TARGET
 [ "$AUTO" = 1 ] && BAGI_IP=127.0.0.1   # link terbuka: IP sebenar belum tahu, bukak port lepas ni utk semua
-bash "$SRC_DIR/arca-relay.sh" bagi "$BAGI_IP"
+RELAY_OUT=$(bash "$SRC_DIR/arca-relay.sh" bagi "$BAGI_IP" 2>&1) || { echo "$RELAY_OUT"; die "arca-relay.sh bagi gagal."; }
 [ -s /root/.arca-relay-info ] || die "/root/.arca-relay-info tak jumpa lepas bagi."
-MYIP=$(grep -oE 'Server ni : [0-9.]+' /root/.arca-relay-info | awk '{print $3}')
+MYIP=$(grep -oE 'Server ni : [0-9.]+' /root/.arca-relay-info | awk '{print $4}')
 RPORT=$(grep -oE 'Port: [0-9]+' /root/.arca-relay-info | awk '{print $2}')
 RUSER=$(grep -oE 'User: [^ ]+' /root/.arca-relay-info | awk '{print $2}')
 RPASS=$(grep -oE 'Pass: [^ ]+' /root/.arca-relay-info | awk '{print $2}')
