@@ -140,10 +140,27 @@ terap_nft() {
   $NFT -c -f "$G/pusat.nft" >/dev/null 2>&1 || die "Peraturan firewall tak sah. Tiada apa diubah."
   $NFT -f "$G/pusat.nft" || die "Gagal pasang firewall."
 }
+# Semak config xray; kalau gagal sebab geoip.dat rosak/hilang, muat turun semula & cuba sekali lagi.
+# Kalau masih gagal, papar log sebenar (elak sorok error macam sebelum ni) & return 1.
+cuba_fix_geoip() {
+  local cfg="$1" log; log=$(mktemp)
+  if $X run -test -config "$cfg" >"$log" 2>&1; then rm -f "$log"; return 0; fi
+  if grep -qi "geodata\|geoip" "$log"; then
+    echo "Geoip.dat rosak/hilang, muat turun semula..."
+    local gpath gdir
+    gpath=$(find / -xdev -name geoip.dat 2>/dev/null | head -1)
+    gdir=$([ -n "$gpath" ] && dirname "$gpath" || echo /usr/local/share/xray)
+    mkdir -p "$gdir"
+    wget -q -O "$gdir/geoip.dat" "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" 2>/dev/null
+  fi
+  if $X run -test -config "$cfg" >"$log" 2>&1; then rm -f "$log"; return 0; fi
+  echo "RALAT ujian xray:"; cat "$log"; rm -f "$log"
+  return 1
+}
 terap_xray() {   # mod STANDALONE sahaja: ganti sepenuhnya config xray dengan config pusat sendiri
   cp -p "$CFG" "$CFG.pusatbak" 2>/dev/null
   python3 /tmp/pusat_py.py xray "$CFG" "$G/domains" $TPORT
-  if ! $X run -test -config "$CFG" >/dev/null 2>&1; then
+  if ! cuba_fix_geoip "$CFG"; then
     [ -f "$CFG.pusatbak" ] && cp -p "$CFG.pusatbak" "$CFG"
     die "Config Xray tak lulus ujian. Dipulihkan."
   fi
@@ -153,7 +170,7 @@ gabung_xray() {   # mod GABUNG: sisip/kemaskini outbound+rule dalam config xray 
   local mcfg; mcfg=$(cat "$G/mergecfg" 2>/dev/null); [ -n "$mcfg" ] || die "Mod gabung tapi $G/mergecfg tiada."
   cp -p "$mcfg" "$mcfg.pusatbak.$(date +%s)"
   python3 /tmp/pusat_py.py gabung "$mcfg" "$G/domains" $TPORT || die "Gagal gabung config xray sedia ada (format config tak dikenali)."
-  if ! $X run -test -config "$mcfg" >/dev/null 2>&1; then
+  if ! cuba_fix_geoip "$mcfg"; then
     cp -p "$(ls -t "$mcfg".pusatbak.* | head -1)" "$mcfg"
     die "Config gabungan tak lulus ujian. Dipulihkan."
   fi
