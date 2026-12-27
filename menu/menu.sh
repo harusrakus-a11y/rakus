@@ -336,18 +336,6 @@ kn_arca() {
     1) clear ; arca-tool list ;;
     2) echo -ne " Domain nak tambah: "; read -r d; [ -n "$d" ] && arca-tool add "$d" ;;
     3) echo -ne " Domain nak buang: "; read -r d; [ -n "$d" ] && arca-tool del "$d" ;;
-    14) clear
-       rm -f /tmp/apply-dns-feature.new
-       if wget -q -T 8 -t 1 -O /tmp/apply-dns-feature.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/apply-dns-feature.sh" 2>/dev/null \
-          && [ "$(head -c2 /tmp/apply-dns-feature.new 2>/dev/null)" = "#!" ] && bash -n /tmp/apply-dns-feature.new 2>/dev/null; then
-           mv /tmp/apply-dns-feature.new /usr/local/bin/apply-dns-feature && chmod +x /usr/local/bin/apply-dns-feature
-           apply-dns-feature
-       else
-           rm -f /tmp/apply-dns-feature.new
-           echo " Tak dapat muat turun. Pastikan apply-dns-feature.sh dah ada kat GitHub (root repo)."
-       fi
-       ;;
-    15) clear ; pusat-vps arca-ssh ;;
     *) menu ; return ;;
     esac
     echo ""
@@ -509,6 +497,18 @@ kn_pusat() {
            echo " Tak dapat muat turun. Pastikan arca-bootstrap.sh dah ada kat GitHub (root repo)."
        fi
        ;;
+    14) clear
+       rm -f /tmp/apply-dns-feature.new
+       if wget -q -T 8 -t 1 -O /tmp/apply-dns-feature.new "https://raw.githubusercontent.com/harusrakus-a11y/rakus/refs/heads/main/apply-dns-feature.sh" 2>/dev/null \
+          && [ "$(head -c2 /tmp/apply-dns-feature.new 2>/dev/null)" = "#!" ] && bash -n /tmp/apply-dns-feature.new 2>/dev/null; then
+           mv /tmp/apply-dns-feature.new /usr/local/bin/apply-dns-feature && chmod +x /usr/local/bin/apply-dns-feature
+           apply-dns-feature
+       else
+           rm -f /tmp/apply-dns-feature.new
+           echo " Tak dapat muat turun. Pastikan apply-dns-feature.sh dah ada kat GitHub (root repo)."
+       fi
+       ;;
+    15) clear ; pusat-vps arca-ssh ;;
     *) menu ; return ;;
     esac
     echo ""
