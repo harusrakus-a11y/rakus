@@ -73,7 +73,7 @@ elif mod == "gabung":
     domlist = ",\n          ".join('"domain:%s"' % d for d in doms)
 
     if '"tag": "arca_out"' not in s and '"tag":"arca_out"' not in s:
-        m = re.search(r'(\{\s*"protocol"\s*:\s*"blackhole".*?\})(\s*\]\s*,\s*"routing")', s, re.S)
+        m = re.search(r'(\{\s*"protocol"\s*:\s*"blackhole".*?\})(\s*\])', s, re.S)
         if not m:
             print("TIADA_ANCHOR_OUTBOUND"); sys.exit(2)
         add = (',\n    {\n      "protocol": "socks",\n      "settings": {\n        "servers": [\n'
