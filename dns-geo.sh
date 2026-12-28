@@ -82,7 +82,15 @@ _tulis_geosite() {   # stdin = senarai domain (boleh kosong) -> compile & tulis 
   [ -d "$GEOX" ] || { cat >/dev/null; return 0; }   # xray (pusat-vps.sh) tak dipasang kat VPS ni - skip senyap
   command -v python3 >/dev/null 2>&1 || { cat >/dev/null; return 0; }
   local tmp; tmp=$(mktemp "$GEOX/.geosite.XXXXXX" 2>/dev/null) || { cat >/dev/null; return 0; }
-  if python3 -c "$_GEOSITE_PY" "$tmp" && [ -s "$tmp" ]; then mv -f "$tmp" "$GEOXF"; else rm -f "$tmp"; fi
+  # PENTING: mktemp jana fail mod 0600 (root sahaja) - xray selalunya run sebagai user lain (cth
+  # www-data, bukan root), so kena chmod 644 dulu sebelum "mv" supaya xray boleh BACA fail ni balik
+  # (kalau tak, xray gagal start terus - "failed to open custom-geosite.dat: permission denied").
+  if python3 -c "$_GEOSITE_PY" "$tmp" && [ -s "$tmp" ]; then
+    chmod 644 "$tmp" 2>/dev/null
+    mv -f "$tmp" "$GEOXF"
+  else
+    rm -f "$tmp"
+  fi
 }
 
 # --- laluan Arca kat XRAY SENDIRI (bukan cuma dnsmasq). PENTING: customer yang reach VPS ni TERUS
