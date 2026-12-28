@@ -1,5 +1,5 @@
 #!/bin/bash
-# dns-geo.sh v1.2
+# dns-geo.sh v1.3
 # VPS DNS untuk Smart DNS: bila customer set DNS peranti/router dia = IP VPS ni, domain dalam senarai
 # (Netflix, Astro, bank MY, dll - senarai sama macam pusat-vps.sh) akan dijawab terus dengan IP_PUSAT
 # (VPS yang dah jalan pusat-vps.sh - boleh VPS ni sendiri, atau VPS lain). Pusat tu yang terima
@@ -83,6 +83,78 @@ _tulis_geosite() {   # stdin = senarai domain (boleh kosong) -> compile & tulis 
   command -v python3 >/dev/null 2>&1 || { cat >/dev/null; return 0; }
   local tmp; tmp=$(mktemp "$GEOX/.geosite.XXXXXX" 2>/dev/null) || { cat >/dev/null; return 0; }
   if python3 -c "$_GEOSITE_PY" "$tmp" && [ -s "$tmp" ]; then mv -f "$tmp" "$GEOXF"; else rm -f "$tmp"; fi
+}
+
+# --- laluan Arca kat XRAY SENDIRI (bukan cuma dnsmasq). PENTING: customer yang reach VPS ni TERUS
+# (VPN/VLESS tunnel terus ke VPS ni, bukan DNS-redirect) ikut rule xray (domain list + "geoip:my")
+# yang sentiasa ON - langsung tak kisah dnsmasq hidup/mati. "mati" kena tukar OUTBOUND "arca_out"
+# jadi "freedom" (direct, ikut lokasi sebenar VPS) - rule routing sendiri TAK disentuh (tag kekal
+# "arca_out", cuma apa yang tag tu buat berubah), "hidup" pulangkan balik ke socks->Arca.
+# AMARAN: ni systemctl restart xray - gangu SEKEJAP (~1-2 saat) SEMUA sambungan lain kat xray tu
+# jugak (termasuk customer VPN lain kalau VPS ni mod gabung dgn autoscript sedia ada, bukan
+# terpencil kepada Smart DNS je). Diuji-lulus kat config standalone + gabung (dua susunan field).
+PUSATG=/etc/geo-pusat
+XRAY_BIN=${XRAY_BIN:-/usr/local/bin/xray}
+ARCA_TPORT=1081   # KENA SAMA dgn TPORT dalam pusat-vps.sh
+read -r -d '' _ARCA_TOGGLE_PY <<'PYEOF'
+import sys
+path, mode, tport = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(path, encoding="utf-8").read()
+anchor = next((a for a in ('"tag": "arca_out"', '"tag":"arca_out"') if a in s), None)
+if anchor is None:
+    print("TIADA_ARCA_OUT"); sys.exit(4)
+idx = s.index(anchor)
+# cari enclosing object SEBENAR guna stack brace (bukan rfind - tersasar kalau "tag" datang
+# LEPAS sub-objek nested "settings": {...}, cth susunan field mod gabung)
+stack = []
+for i in range(idx + 1):
+    c = s[i]
+    if c == "{": stack.append(i)
+    elif c == "}" and stack: stack.pop()
+if not stack:
+    print("STACK_KOSONG"); sys.exit(6)
+start = stack[-1]
+depth, i, end = 0, start, None
+while i < len(s):
+    if s[i] == "{": depth += 1
+    elif s[i] == "}":
+        depth -= 1
+        if depth == 0:
+            end = i + 1; break
+    i += 1
+if end is None:
+    print("BRACE_TAKSEPADAN"); sys.exit(5)
+if mode == "off":
+    new_obj = '{\n      "tag": "arca_out",\n      "protocol": "freedom",\n      "settings": {}\n    }'
+else:
+    new_obj = ('{\n      "tag": "arca_out",\n      "protocol": "socks",\n      "settings": {\n'
+               '        "address": "127.0.0.1",\n        "port": %s\n      }\n    }') % tport
+open(path, "w", encoding="utf-8").write(s[:start] + new_obj + s[end:])
+print("OK")
+PYEOF
+_cari_xray_cfg() {
+  if [ -s "$PUSATG/mergecfg" ]; then cat "$PUSATG/mergecfg"; return; fi
+  for c in /usr/local/etc/xray/config.json /etc/xray/config.json; do
+    [ -f "$c" ] && { echo "$c"; return; }
+  done
+}
+_toggle_arca_outbound() {   # _toggle_arca_outbound on|off
+  local mode="$1" cfg
+  cfg=$(_cari_xray_cfg)
+  [ -n "$cfg" ] && [ -f "$cfg" ] || return 0   # pusat-vps.sh/xray tak dipasang kat VPS ni - skip senyap
+  command -v python3 >/dev/null 2>&1 || return 0
+  local bak; bak="${cfg}.offbak.$(date +%s)"
+  cp -p "$cfg" "$bak" 2>/dev/null || return 0
+  if ! python3 -c "$_ARCA_TOGGLE_PY" "$cfg" "$mode" "$ARCA_TPORT" >/tmp/dnsgeo_arca_toggle.log 2>&1; then
+    echo "AMARAN: gagal ubah laluan arca kat xray ($cfg) - config xray TAK diubah."
+    rm -f "$bak"; return 1
+  fi
+  if [ -x "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -config "$cfg" >/tmp/dnsgeo_arca_toggle.log 2>&1; then
+    echo "AMARAN: config xray tak lulus ujian lepas toggle - dipulihkan, xray TAK disentuh."
+    cp -p "$bak" "$cfg"; rm -f "$bak"; return 1
+  fi
+  systemctl restart xray >/dev/null 2>&1
+  rm -f "$bak"
 }
 
 migrasi_lama() {
@@ -225,7 +297,11 @@ status)
 mati)
   systemctl disable --now dnsmasq >/dev/null 2>&1
   printf '' | _tulis_geosite
-  echo "MATI. dnsmasq dah stop - takde domain dijawab lagi dekat VPS ni. Senarai domain dalam xray pun dah dikosongkan drpd cakera."
+  if _toggle_arca_outbound off; then
+    echo "MATI. dnsmasq dah stop - takde domain dijawab lagi dekat VPS ni. Senarai domain dalam xray dah dikosongkan, dan laluan Arca kat xray sendiri (utk customer VPN/tunnel terus) pun dah ditukar direct."
+  else
+    echo "MATI. dnsmasq dah stop - takde domain dijawab lagi dekat VPS ni. (Laluan Arca kat xray TAK dapat ditukar - tengok AMARAN di atas; customer yang reach VPS ni terus/VPN mungkin masih ikut Arca.)"
+  fi
   ;;
 
 hidup)
@@ -233,8 +309,11 @@ hidup)
   pasang_execstartpre
   terap
   baca_domains | _tulis_geosite
-  systemctl enable dnsmasq >/dev/null 2>&1
-  echo "HIDUP. dnsmasq jalan balik."
+  if _toggle_arca_outbound on; then
+    echo "HIDUP. dnsmasq jalan balik, laluan Arca kat xray pun dah disambung balik."
+  else
+    echo "HIDUP. dnsmasq jalan balik. (Laluan Arca kat xray TAK dapat disambung semula - tengok AMARAN di atas.)"
+  fi
   ;;
 
 _jana)
