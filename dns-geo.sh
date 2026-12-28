@@ -1,5 +1,5 @@
 #!/bin/bash
-# dns-geo.sh v1.1
+# dns-geo.sh v1.2
 # VPS DNS untuk Smart DNS: bila customer set DNS peranti/router dia = IP VPS ni, domain dalam senarai
 # (Netflix, Astro, bank MY, dll - senarai sama macam pusat-vps.sh) akan dijawab terus dengan IP_PUSAT
 # (VPS yang dah jalan pusat-vps.sh - boleh VPS ni sendiri, atau VPS lain). Pusat tu yang terima
@@ -52,6 +52,38 @@ dekrip_domains() {   # $ENCF -> stdout
 }
 baca_domains() { dekrip_domains; }      # senarai domain (plaintext, hanya dlm memori/stdout) <- $ENCF
 tulis_domains() { enkrip_domains; }     # stdin -> $ENCF (enkripkan terus, tak pernah tulis plaintext ke disk)
+
+# --- geosite .dat (xray, ditulis oleh pusat-vps.sh masa pasang) disegerak dengan senarai domain kat
+# sini: "mati" kosongkan kandungan (tiada domain boleh dibaca walau guna "strings" lepas ni), "hidup"/
+# tambah/buang isi balik senarai sebenar. Xray sendiri TAK disentuh/restart - laluan baru dah pun
+# berhenti kat dnsmasq (toggle sebenar), ni cuma bersihkan jejak atas cakera. Format BYTE-SAMA dgn
+# pusat-vps.sh punya tulis_geosite_dat() (protobuf geosite rasmi xray/v2ray) - fail tu disalin terus
+# (bukan ditulis semula dari asal) sebab pusat-vps.sh dipadam dari VPS lepas install (Fix F).
+GEOX=/usr/local/share/xray
+GEOXF="$GEOX/custom-geosite.dat"
+read -r -d '' _GEOSITE_PY <<'PYEOF'
+import sys
+def _varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F; n >>= 7
+        out.append(b | 0x80 if n else b)
+        if not n: break
+    return bytes(out)
+def _ld(fn, payload): return _varint((fn << 3) | 2) + _varint(len(payload)) + payload
+def _domain_msg(v): return _varint((1 << 3) | 0) + _varint(2) + _ld(2, v.encode("utf-8"))
+doms = [l.strip() for l in sys.stdin if l.strip()]
+body = _ld(1, b"CUSTOM")
+for d in doms:
+    body += _ld(2, _domain_msg(d))
+open(sys.argv[1], "wb").write(_ld(1, body))
+PYEOF
+_tulis_geosite() {   # stdin = senarai domain (boleh kosong) -> compile & tulis $GEOXF (atomic)
+  [ -d "$GEOX" ] || { cat >/dev/null; return 0; }   # xray (pusat-vps.sh) tak dipasang kat VPS ni - skip senyap
+  command -v python3 >/dev/null 2>&1 || { cat >/dev/null; return 0; }
+  local tmp; tmp=$(mktemp "$GEOX/.geosite.XXXXXX" 2>/dev/null) || { cat >/dev/null; return 0; }
+  if python3 -c "$_GEOSITE_PY" "$tmp" && [ -s "$tmp" ]; then mv -f "$tmp" "$GEOXF"; else rm -f "$tmp"; fi
+}
 
 migrasi_lama() {
   # VPS yang dah install versi LAMA (dns-geo.sh v1.0) ada $G/domains plaintext - migrate sekali ke
@@ -142,6 +174,7 @@ pasang)
 
   pasang_execstartpre
   terap
+  baca_domains | _tulis_geosite
   systemctl enable dnsmasq >/dev/null 2>&1
   command -v ufw >/dev/null 2>&1 && { ufw allow 53/udp >/dev/null 2>&1; ufw allow 53/tcp >/dev/null 2>&1; }
   buka_akses_awam
@@ -170,6 +203,7 @@ tambah|buang)
   [ -n "$SENARAI" ] || die "Senarai domain tak boleh kosong."
   printf '%s\n' "$SENARAI" | tulis_domains || die "Gagal simpan senarai domain (enkripsi)."
   terap
+  baca_domains | _tulis_geosite
   echo "SIAP. $(baca_domains | grep -c .) domain dalam senarai."
   ;;
 
@@ -190,13 +224,15 @@ status)
 
 mati)
   systemctl disable --now dnsmasq >/dev/null 2>&1
-  echo "MATI. dnsmasq dah stop - takde domain dijawab lagi dekat VPS ni."
+  printf '' | _tulis_geosite
+  echo "MATI. dnsmasq dah stop - takde domain dijawab lagi dekat VPS ni. Senarai domain dalam xray pun dah dikosongkan drpd cakera."
   ;;
 
 hidup)
   [ -s "$ENCF" ] || die "Belum dipasang. Guna: bash dns-geo.sh pasang IP_PUSAT"
   pasang_execstartpre
   terap
+  baca_domains | _tulis_geosite
   systemctl enable dnsmasq >/dev/null 2>&1
   echo "HIDUP. dnsmasq jalan balik."
   ;;
