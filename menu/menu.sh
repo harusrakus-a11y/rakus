@@ -39,7 +39,9 @@ if [ -z "$permission_file" ]; then
     exit 1
 fi
 
-IP_VPS=$(hostname -I | awk '{print $1}')
+IP_VPS=$(curl -s --connect-timeout 5 https://ifconfig.me 2>/dev/null)
+[[ "$IP_VPS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP_VPS=$(curl -s --connect-timeout 5 https://api.ipify.org 2>/dev/null)
+[[ "$IP_VPS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP_VPS=$(hostname -I | awk '{print $1}')
 
 echo -e "${GREEN}Memeriksa lesen...${NC}"
 if check_ip_and_get_info "$IP_VPS"; then
