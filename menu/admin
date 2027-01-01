@@ -68,7 +68,9 @@ echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━�
 fi
 
 # Ambil IP VPS
-IP_VPS=$(hostname -I | awk '{print $1}')
+IP_VPS=$(curl -s --connect-timeout 5 https://ipinfo.io/ip 2>/dev/null)
+[[ "$IP_VPS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP_VPS=$(curl -s --connect-timeout 5 https://ifconfig.me 2>/dev/null)
+[[ "$IP_VPS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP_VPS=$(hostname -I | awk '{print $1}')
 
 # Lakukan pengecekan lisensi
 echo -e "${GREEN}⌛ Memeriksa lisensi untuk IP: $IP_VPS...${NC}"

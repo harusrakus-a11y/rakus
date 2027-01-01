@@ -52,7 +52,9 @@ if [ -z "$permission_file" ]; then
 fi
 
 # Ambil IP VPS dengan metode alternatif
-IP_VPS=$(hostname -I | awk '{print $1}')
+IP_VPS=$(curl -s --connect-timeout 5 https://ipinfo.io/ip 2>/dev/null)
+[[ "$IP_VPS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP_VPS=$(curl -s --connect-timeout 5 https://ifconfig.me 2>/dev/null)
+[[ "$IP_VPS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || IP_VPS=$(hostname -I | awk '{print $1}')
 
 # =============================================
 #          [ Pengecekan IP ]
