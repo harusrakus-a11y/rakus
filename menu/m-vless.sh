@@ -180,8 +180,8 @@ kn_tg() {
             print ic(k) " " k " : " v; next }
         /^│ [^:]*$/ { lab = $0; sub(/^│ /, "", lab); nx = 1; next }
         nx { gsub(/^[ \t]+|[ \t]+$/, "")
-            if ($0 ~ /^http[^ ]* +http/) { sw("link"); print lk(lab); n = split($0, a, / +/); for (i = 1; i <= n; i++) print "`" a[i] "`"; print "" }
-            else if ($0 != "") { sw("link"); print lk(lab); print "`" $0 "`"; print "" }
+            if ($0 ~ /^http[^ ]* +http/) { sw("link"); print lk(lab); n = split($0, a, / +/); for (i = 1; i <= n; i++) print "`" a[i] "`"; print "~" }
+            else if ($0 != "") { sw("link"); print lk(lab); print "`" $0 "`"; print "~" }
             nx = 0 }
         END { if (got) { print sep; print brand } }
     ')"
@@ -1484,3 +1484,4 @@ case $opt in
 x) exit ;;
 *) echo "salah tekan " ; sleep 1 ; m-vless ;;
 esac
+
