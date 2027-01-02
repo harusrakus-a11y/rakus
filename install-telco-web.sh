@@ -1,7 +1,5 @@
 #!/bin/bash
 # install-telco-web.sh
-# Pasang Telco Profile Editor (app) terus kat VPS ni sebagai website statik,
-# supaya app boleh fetch terus ke /_telco_api tanpa kena sekatan CSP artifact Claude.
 set -e
 
 WEBROOT="/var/www/telco-editor"
@@ -461,7 +459,7 @@ function copySelectedLinks(){
   const item = activeItem();
   const chosen = item.profiles.filter(p => p.include !== false);
   if(!chosen.length){ showToast("Takde profil dipilih"); return; }
-  const text = chosen.map(p => `${p.name}:\n${buildLink(p, item)}`).join("\n\n");
+  const text = chosen.map(p => `${p.name}:\n\`${buildLink(p, item)}\`\n~`).join("\n\n");
   doCopy(text);
 }
 
@@ -611,7 +609,7 @@ function copyText(elId){
 }
 
 function copyLink(i){
-  doCopy(buildLink(activeItem().profiles[i], activeItem()));
+  doCopy("`" + buildLink(activeItem().profiles[i], activeItem()) + "`");
 }
 
 function doCopy(text){
@@ -818,5 +816,4 @@ DOMAIN=$(cat /etc/xray/domain 2>/dev/null || echo "DOMAIN-KAU")
 echo
 echo "=== SIAP ==="
 echo "Buka app kat: https://$DOMAIN/telco/"
-echo "(Guna link ni - bukan link claude.ai - supaya Test Sambungan & Buat Akaun Sebenar boleh jalan)"
 
